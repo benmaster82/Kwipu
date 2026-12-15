@@ -41,6 +41,8 @@ class HealthResponse(ApiModel):
     embed_model: str
     property_graph: PropertyGraphHealth
     ollama: OllamaHealth
+    llm_provider: Literal["ollama", "pithos"] = "ollama"
+    pithos: OllamaHealth | None = None
 
 
 class GraphNode(ApiModel):

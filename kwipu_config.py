@@ -126,14 +126,24 @@ def _env_flag(env_name: str) -> bool:
     return raw is not None and raw.lower() in {"1", "true", "yes", "on"}
 
 
-def _validated_ollama_url() -> str:
-    value = _env_value("KWIPU_OLLAMA_BASE_URL") or "http://localhost:11434"
+def _validated_ollama_url(
+    env_name: str = "KWIPU_OLLAMA_BASE_URL",
+    default: str = "http://localhost:11434",
+    insecure_flag: str = "KWIPU_ALLOW_INSECURE_REMOTE_OLLAMA",
+) -> str:
+    value = _env_value(env_name) or default
     value = value.rstrip("/")
     parsed = urlparse(value)
     if parsed.scheme not in {"http", "https"} or not parsed.hostname:
         raise ValueError(
-            "KWIPU_OLLAMA_BASE_URL must be an absolute http:// or https:// URL"
+            f"{env_name} must be an absolute http:// or https:// URL"
         )
+    if parsed.username or parsed.password or parsed.query or parsed.fragment:
+        raise ValueError(f"{env_name} must not contain credentials, query or fragment")
+    try:
+        parsed.port
+    except ValueError as exc:
+        raise ValueError(f"{env_name} has an invalid port") from exc
 
     hostname = parsed.hostname.lower()
     is_loopback = hostname == "localhost"
@@ -146,11 +156,11 @@ def _validated_ollama_url() -> str:
     if (
         parsed.scheme == "http"
         and not is_loopback
-        and not _env_flag("KWIPU_ALLOW_INSECURE_REMOTE_OLLAMA")
+        and not _env_flag(insecure_flag)
     ):
         raise ValueError(
-            "A remote Ollama endpoint must use HTTPS. Set "
-            "KWIPU_ALLOW_INSECURE_REMOTE_OLLAMA=1 only if plaintext transport "
+            f"A remote endpoint ({env_name}) must use HTTPS. Set "
+            f"{insecure_flag}=1 only if plaintext transport "
             "is explicitly acceptable."
         )
     return value
@@ -175,8 +185,23 @@ STORAGE_LOCK_FILE = str(STORAGE_LOCK_PATH)
 STORAGE_MANIFEST_FILE = str(STORAGE_PATH / ".kwipu_meta.json")
 HASH_CACHE_FILE = str(STORAGE_PATH / ".file_hashes.json")
 
-# Keep this cloud model as the intentional default.
-MODEL_NAME = _env_value("KWIPU_LLM_MODEL", "KWIPU_MODEL_NAME") or "gpt-oss:20b-cloud"
+LLM_PROVIDER = (_env_value("KWIPU_LLM_PROVIDER") or "ollama").lower()
+if LLM_PROVIDER not in {"ollama", "pithos"}:
+    raise ValueError("KWIPU_LLM_PROVIDER must be ollama or pithos")
+MODEL_NAME = _env_value("KWIPU_LLM_MODEL", "KWIPU_MODEL_NAME")
+if MODEL_NAME is None:
+    if LLM_PROVIDER == "pithos":
+        raise ValueError("Set KWIPU_LLM_MODEL to the id returned by Pithos /v1/models")
+    MODEL_NAME = "gpt-oss:20b-cloud"
+PITHOS_BASE_URL = _validated_ollama_url(
+    "KWIPU_PITHOS_BASE_URL", "http://127.0.0.1:8080/v1",
+    "KWIPU_ALLOW_INSECURE_REMOTE_PITHOS",
+)
+PITHOS_TIMEOUT = _positive_float("KWIPU_PITHOS_TIMEOUT", 300.0)
+PITHOS_CONTEXT_WINDOW = _positive_int("KWIPU_PITHOS_CONTEXT_WINDOW", 8192)
+PITHOS_MAX_TOKENS = _positive_int("KWIPU_PITHOS_MAX_TOKENS", 2048)
+if PITHOS_MAX_TOKENS >= PITHOS_CONTEXT_WINDOW:
+    raise ValueError("KWIPU_PITHOS_MAX_TOKENS must be less than KWIPU_PITHOS_CONTEXT_WINDOW")
 EMBED_MODEL = _env_value("KWIPU_EMBED_MODEL") or "nomic-embed-text"
 OLLAMA_BASE_URL = _validated_ollama_url()
 OLLAMA_TIMEOUT = _positive_float("KWIPU_OLLAMA_TIMEOUT", 300.0)

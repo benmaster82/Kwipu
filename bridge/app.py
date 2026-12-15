@@ -126,14 +126,19 @@ def _check_property_graph() -> PropertyGraphHealth:
     )
 
 
+def _required_ollama_models() -> tuple[str, ...]:
+    if config.LLM_PROVIDER == "pithos":
+        return (config.EMBED_MODEL,)
+    return (config.MODEL_NAME, config.EMBED_MODEL)
+
+
 def _ollama_models_unavailable(endpoint: str, detail: str, *, reachable: bool) -> OllamaHealth:
     return OllamaHealth(
         status="error",
         reachable=reachable,
         endpoint=_public_ollama_endpoint(endpoint),
         models=[
-            ModelHealth(name=config.MODEL_NAME, available=False),
-            ModelHealth(name=config.EMBED_MODEL, available=False),
+            ModelHealth(name=model, available=False) for model in _required_ollama_models()
         ],
         detail=detail,
     )
@@ -162,7 +167,7 @@ def _check_ollama() -> OllamaHealth:
                 name=model,
                 available=_model_is_available(model, available),
             )
-            for model in (config.MODEL_NAME, config.EMBED_MODEL)
+            for model in _required_ollama_models()
         ]
         missing = [model.name for model in models if not model.available]
         return OllamaHealth(
@@ -197,9 +202,15 @@ def _check_ollama() -> OllamaHealth:
 def health() -> HealthResponse:
     property_graph = _check_property_graph()
     ollama = _check_ollama()
+    pithos = None
+    if config.LLM_PROVIDER == "pithos":
+        from kwipu_providers import probe_pithos
+        pithos = OllamaHealth(**probe_pithos(
+            config.MODEL_NAME, config.PITHOS_BASE_URL, config.HEALTH_OLLAMA_TIMEOUT,
+        ))
     overall = (
         "ok"
-        if property_graph.status == "ok" and ollama.status == "ok"
+        if property_graph.status == "ok" and ollama.status == "ok" and (pithos is None or pithos.status == "ok")
         else "degraded"
     )
     return HealthResponse(
@@ -208,6 +219,8 @@ def health() -> HealthResponse:
         embed_model=config.EMBED_MODEL,
         property_graph=property_graph,
         ollama=ollama,
+        llm_provider=config.LLM_PROVIDER,
+        pithos=pithos,
     )
 
 

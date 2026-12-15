@@ -8,6 +8,8 @@ from kwipu_config import (
     KNOWLEDGE_PATH,
     MAX_SOURCE_BYTES,
     MODEL_NAME,
+    LLM_PROVIDER,
+    PITHOS_BASE_URL,
     OLLAMA_BASE_URL,
     OLLAMA_TIMEOUT,
     QUERY_MAX_LENGTH,

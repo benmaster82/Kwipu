@@ -2,6 +2,20 @@
 
 Kwipu Bridge is the FastAPI adapter used by the 3D frontend. It exposes the persisted property graph and the core query engine as synchronous, versioned JSON APIs. Its query path is a read-only consumer of an index published by the core CLI.
 
+## Pithos LLM with Ollama embeddings
+
+Set `KWIPU_LLM_PROVIDER=pithos`, `KWIPU_LLM_MODEL` to the exact ID returned by
+Pithos `/v1/models`, and `KWIPU_PITHOS_BASE_URL=http://127.0.0.1:8080/v1` in
+both the indexer and bridge environments. Install `requirements-pithos.txt`.
+Ollama is still required for `nomic-embed-text`; its endpoint is configured
+independently through `KWIPU_OLLAMA_BASE_URL`. See the root README for context
+window, timeout and transport settings. The MCP server uses the same settings.
+
+`GET /health` adds `llm_provider` and nullable `pithos` fields. In Pithos mode,
+`ollama.models` lists only the required embedding model, while `pithos.models`
+lists the LLM. Both services and the persisted index must be healthy for overall
+`status=ok`. Pithos is accessed through its existing API without modifications.
+
 ## Privacy boundary
 
 The bridge connects to the Ollama endpoint configured by `KWIPU_OLLAMA_BASE_URL`, which defaults to `http://localhost:11434`. The intentional default LLM is `gpt-oss:20b-cloud`; even though Ollama is reached locally, it can forward questions and retrieved document context to the cloud model provider. To keep model execution local, select an installed local model before starting the bridge:

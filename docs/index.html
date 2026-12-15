@@ -4,10 +4,10 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Kwipu — Ask your notes</title>
-  <meta name="description" content="Kwipu turns a folder of notes or an Obsidian vault into a property graph you can question, with grounded answers, cited sources and a 3D map of how your ideas connect." />
+  <meta name="description" content="Turn your documents into a searchable knowledge graph and ask questions with cited answers. Pair Kwipu with Pithos for local generation and Ollama for embeddings." />
   <meta name="theme-color" content="#000000" />
   <meta property="og:title" content="Kwipu — Ask your notes" />
-  <meta property="og:description" content="Graph RAG for your notes and Obsidian vaults: grounded answers with citations, from the terminal, a 3D web interface or any MCP client." />
+  <meta property="og:description" content="Search your notes with Kwipu, generate answers locally with Pithos and use Ollama for embeddings. Explore the graph and open the sources behind each answer." />
   <meta property="og:type" content="website" />
   <meta property="og:image" content="assets/web-answer.jpeg" />
   <meta name="twitter:card" content="summary_large_image" />
@@ -238,6 +238,7 @@
     footer a:hover { color: var(--fg); }
     footer .spacer { margin-left: auto; }
   </style>
+  <link rel="stylesheet" href="assets/pithos-flow.css" />
 </head>
 <body>
   <nav class="nav" aria-label="main">
@@ -245,6 +246,7 @@
       <a class="brand" href="#top">KWIPU</a>
       <div class="nav-links">
         <a href="#how">How it works</a>
+        <a href="#pithos">Pithos</a>
         <a href="#interfaces">Interfaces</a>
         <a href="#features">Features</a>
         <a href="#start">Quick start</a>
@@ -264,11 +266,11 @@
       <p class="lead">Kwipu turns a folder of documents or an Obsidian vault into a knowledge graph you can question, with grounded answers, cited sources and a 3D map of every link between people, projects and decisions.</p>
       <div class="cta">
         <a class="btn btn-primary" href="#start">Get started</a>
-        <a class="btn" href="https://github.com/benmaster82/Kwipu" rel="noopener">View on GitHub</a>
+        <a class="btn" href="#pithos">See Kwipu with Pithos</a>
       </div>
       <div class="trust">
         <span><i></i>Obsidian compatible</span>
-        <span><i></i>Can run fully local with Ollama</span>
+        <span><i></i>Local inference with Pithos or Ollama</span>
         <span><i></i>MCP server</span>
         <span><i></i>MIT licensed</span>
       </div>
@@ -277,6 +279,74 @@
   </header>
 
   <main>
+    <section class="block integration" id="pithos" aria-labelledby="pithos-heading">
+      <div class="wrap">
+        <div class="integration-heading">
+          <div>
+            <div class="kicker">Kwipu + Pithos</div>
+            <h2 id="pithos-heading">Give your local model a knowledge base.</h2>
+            <p class="section-lead">Kwipu finds the passages that answer your question. Pithos runs your GGUF chat model to write the answer. Follow the citation back to the original document.</p>
+          </div>
+          <a class="integration-link" href="https://github.com/benmaster82/Pithos">Explore Pithos <span aria-hidden="true">↗</span></a>
+        </div>
+
+        <div class="integration-demo" id="pithos-flow">
+          <div class="integration-toolbar">
+            <div class="integration-controls" role="group" aria-label="Workflow to illustrate" hidden>
+              <button type="button" data-flow-mode="ask" aria-pressed="true" aria-controls="integration-diagram">Ask a question</button>
+              <button type="button" data-flow-mode="index" aria-pressed="false" aria-controls="integration-diagram">Build the index</button>
+            </div>
+            <button type="button" class="integration-replay" hidden><span aria-hidden="true">↻</span> Replay</button>
+          </div>
+
+          <div class="integration-diagram" id="integration-diagram" aria-live="polite">
+            <div class="flow-card flow-input">
+              <span class="flow-label">Input</span>
+              <h3 data-flow-copy="inputTitle">Your question</h3>
+              <p data-flow-copy="inputText">“Who leads the frontend on Project Alpha?”</p>
+            </div>
+            <span class="flow-wire flow-in" aria-hidden="true"></span>
+            <div class="flow-card flow-kwipu">
+              <span class="flow-label">Retrieval &amp; graph</span>
+              <h3>Kwipu</h3>
+              <p data-flow-copy="kwipuText">Searches the graph and retrieves the passages that match the question.</p>
+            </div>
+            <div class="flow-engines">
+              <div class="flow-service flow-ollama">
+                <span class="flow-wire flow-branch" aria-hidden="true"></span>
+                <div class="flow-card">
+                  <span class="flow-label">Embeddings</span>
+                  <h3>Ollama</h3>
+                  <p data-flow-copy="ollamaText">Turns the question into a vector for semantic search.</p>
+                </div>
+              </div>
+              <div class="flow-service flow-pithos">
+                <span class="flow-wire flow-branch" aria-hidden="true"></span>
+                <div class="flow-card">
+                  <span class="flow-label">Language model</span>
+                  <h3 class="flow-brand"><img src="assets/pithos-mark.svg" width="28" height="28" alt="" />Pithos</h3>
+                  <p data-flow-copy="pithosText">Reads the retrieved passages and generates an answer with your GGUF chat model.</p>
+                </div>
+              </div>
+            </div>
+            <span class="flow-wire flow-out" aria-hidden="true"></span>
+            <div class="flow-card flow-result">
+              <span class="flow-label">Result</span>
+              <h3 data-flow-copy="resultTitle">Answer with sources</h3>
+              <p data-flow-copy="resultText">Alice leads the frontend on Project Alpha.</p>
+              <span class="flow-evidence" data-flow-copy="evidence">Alice.md</span>
+            </div>
+          </div>
+          <p class="integration-footnote">This example uses Ollama for embeddings and Pithos for generation. Run both locally to keep indexing and answers on your machine.</p>
+        </div>
+
+        <div class="integration-actions">
+          <a class="btn btn-primary" href="https://github.com/benmaster82/Kwipu#pithos-as-an-alternative-llm-provider">Set up Kwipu with Pithos <span aria-hidden="true">↗</span></a>
+          <span>Tested with Qwen3.6-35B-A3B-Q4_K_M and nomic-embed-text.</span>
+        </div>
+      </div>
+    </section>
+
     <section class="block" id="how">
       <div class="wrap">
         <div class="reveal">
@@ -431,7 +501,7 @@
         <div class="reveal">
           <div class="kicker">Local or cloud</div>
           <h2>You decide where your notes go.</h2>
-          <p class="section-lead">Kwipu talks to an Ollama endpoint. A local endpoint alone does not guarantee local inference: the model you choose does. Pick it before you index.</p>
+          <p class="section-lead">Choose the language model before you index. Kwipu uses Ollama for embeddings and can use either Ollama or Pithos for extracting relations and writing answers.</p>
         </div>
         <div class="modes">
           <div class="mode reveal" style="--c: var(--note)">
@@ -439,6 +509,12 @@
             <h3>Local Ollama model</h3>
             <p>Indexing, retrieval and answers stay on your machine when both the LLM and the embedding model run locally.</p>
             <code>ollama pull qwen2.5:7b</code>
+          </div>
+          <div class="mode reveal" style="--c: var(--entity)">
+            <div class="tag">Fully local</div>
+            <h3>Local Pithos model</h3>
+            <p>Use a supported GGUF chat model in Pithos for the language tasks and a local Ollama model for embeddings.</p>
+            <a href="#pithos">See the Pithos workflow</a>
           </div>
           <div class="mode reveal" style="--c: var(--value)">
             <div class="tag">Default · cloud</div>
@@ -455,7 +531,7 @@
         <div class="reveal">
           <div class="kicker">Quick start</div>
           <h2>From clone to first answer in minutes.</h2>
-          <p class="section-lead">You need Python 3.12+, Ollama and, for the web interface, Node.js. The repository ships with a small example vault to try right away.</p>
+          <p class="section-lead">These steps use Ollama for both models. You need Python 3.12+, Ollama and, for the web interface, Node.js. For a Pithos language model, follow the <a href="https://github.com/benmaster82/Kwipu#pithos-as-an-alternative-llm-provider">Pithos setup guide</a>.</p>
         </div>
         <div class="steps">
           <div class="step reveal">
@@ -525,6 +601,7 @@ npm --prefix .\frontend run dev       <span class="c"># http://localhost:5173</s
     <div class="wrap">
       <span>Kwipu · MIT License</span>
       <a href="https://github.com/benmaster82/Kwipu">GitHub</a>
+      <a href="https://github.com/benmaster82/Pithos">Pithos</a>
       <a href="https://github.com/benmaster82/Kwipu/blob/main/README.md">README</a>
       <a href="https://github.com/benmaster82/Kwipu/blob/main/README.zh-CN.md">简体中文</a>
       <a href="https://github.com/benmaster82/Kwipu/blob/main/README.vi.md">Tiếng Việt</a>
@@ -535,6 +612,68 @@ npm --prefix .\frontend run dev       <span class="c"># http://localhost:5173</s
   <script>
     (() => {
       const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+      /* ---------------- Kwipu + Pithos workflow */
+      const flow = document.getElementById("pithos-flow");
+      const flowModes = {
+        ask: {
+          inputTitle: "Your question",
+          inputText: "“Who leads the frontend on Project Alpha?”",
+          kwipuText: "Searches the graph and retrieves the passages that match the question.",
+          ollamaText: "Turns the question into a vector for semantic search.",
+          pithosText: "Reads the retrieved passages and generates an answer with your GGUF chat model.",
+          resultTitle: "Answer with sources",
+          resultText: "Alice leads the frontend on Project Alpha.",
+          evidence: "Alice.md",
+        },
+        index: {
+          inputTitle: "Your documents",
+          inputText: "Notes, PDFs and Word documents in a folder or Obsidian vault.",
+          kwipuText: "Splits documents into passages and reads wikilinks and frontmatter.",
+          ollamaText: "Turns document passages into vectors Kwipu can search by meaning.",
+          pithosText: "Extracts semantic relations from the passages with your GGUF chat model.",
+          resultTitle: "Searchable graph",
+          resultText: "Kwipu saves the relations, vectors and links back to the original files.",
+          evidence: "Alice → participates in → Project Alpha",
+        },
+      };
+      const flowButtons = [...flow.querySelectorAll("[data-flow-mode]")];
+      const flowCopy = [...flow.querySelectorAll("[data-flow-copy]")];
+      const replay = flow.querySelector(".integration-replay");
+      const motionPreference = window.matchMedia("(prefers-reduced-motion: reduce)");
+      let flowPlayed = false;
+      function playFlow() {
+        if (motionPreference.matches) return;
+        flowPlayed = true;
+        flow.classList.remove("flow-playing");
+        void flow.offsetWidth;
+        flow.classList.add("flow-playing");
+      }
+      for (const button of flowButtons) {
+        button.addEventListener("click", () => {
+          const copy = flowModes[button.dataset.flowMode];
+          if (button.getAttribute("aria-pressed") !== "true") {
+            for (const item of flowButtons) item.setAttribute("aria-pressed", String(item === button));
+            for (const item of flowCopy) item.textContent = copy[item.dataset.flowCopy];
+          }
+          playFlow();
+        });
+      }
+      flow.querySelector(".integration-controls").hidden = false;
+      replay.hidden = motionPreference.matches;
+      replay.addEventListener("click", playFlow);
+      motionPreference.addEventListener("change", () => {
+        replay.hidden = motionPreference.matches;
+        if (motionPreference.matches) flow.classList.remove("flow-playing");
+      });
+      if ("IntersectionObserver" in window) {
+        const flowObserver = new IntersectionObserver(([entry]) => {
+          if (!entry.isIntersecting) return;
+          if (!flowPlayed) playFlow();
+          flowObserver.disconnect();
+        }, { threshold: 0.3 });
+        flowObserver.observe(flow);
+      }
 
       /* ---------------- hero constellation (2D canvas, projected 3D) */
       const canvas = document.getElementById("constellation");

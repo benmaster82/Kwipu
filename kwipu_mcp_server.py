@@ -6,7 +6,8 @@ can query an Obsidian vault or another knowledge base through ``query_graph``
 or ``query_graph_detailed``.
 
 Kwipu sends document chunks, retrieved context, and questions to the configured
-Ollama-compatible endpoint. The intentional default LLM is
+LLM endpoint (Ollama by default, or Pithos via KWIPU_LLM_PROVIDER).
+Embeddings always use Ollama. The intentional default LLM is
 ``gpt-oss:20b-cloud``; Ollama may therefore forward that data to its cloud model
 provider. Select an installed local model and a local endpoint when local-only
 processing is required.

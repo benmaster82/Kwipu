@@ -1,0 +1,3 @@
+# Optional LLM adapter; embeddings still use the core Ollama integration.
+-r bridge/requirements.txt
+llama-index-llms-openai-like==0.9.0

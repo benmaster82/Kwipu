@@ -12,6 +12,37 @@ os.environ.setdefault("PYTHONUTF8", "1")
 
 import geode_graph
 import kwipu_config
+from llama_index.core.graph_stores import SimplePropertyGraphStore
+from llama_index.core.graph_stores.types import ChunkNode
+from llama_index.core.schema import MetadataMode, NodeWithScore, TextNode
+
+
+class RetrievalSourceTests(unittest.TestCase):
+    def test_exact_month_from_graph_keeps_source_filename_in_answer_context(self):
+        graph = SimplePropertyGraphStore()
+        graph.upsert_nodes([
+            ChunkNode(id_="jan", text="Busta paga Marco Riva Gennaio 2026. Netto 1.720 EUR.",
+                      properties={"file_name": "gennaio.pdf"}),
+            ChunkNode(id_="may", text="Busta paga Marco Riva Maggio 2026. Netto 1.860 EUR.",
+                      properties={"file_name": "maggio.pdf"}),
+        ])
+        for retriever_type in (geode_graph.BM25ChunkRetriever, geode_graph.TemporalMetadataRetriever):
+            with self.subTest(retriever=retriever_type.__name__):
+                result = retriever_type(graph).retrieve("Quale netto per Marco Riva a gennaio 2026?")[0]
+                self.assertEqual(result.node_id, "jan")
+                self.assertEqual(result.metadata["file_name"], "gennaio.pdf")
+                self.assertIn("file_name: gennaio.pdf", result.get_content(metadata_mode=MetadataMode.LLM))
+
+    def test_vector_source_filename_is_shown_without_exposing_file_path(self):
+        source = TextNode(text="Netto 1.720 EUR.", metadata={"file_name": "gennaio.pdf", "file_path": "private"},
+                          excluded_llm_metadata_keys=["file_name", "file_path"])
+        result, = geode_graph.SourceFilenamePostprocessor().postprocess_nodes([NodeWithScore(node=source, score=0.8)])
+        content = result.get_content(metadata_mode=MetadataMode.LLM)
+        self.assertIn("file_name: gennaio.pdf", content)
+        self.assertNotIn("private", content)
+        self.assertEqual(result.node_id, source.node_id)
+        self.assertEqual(result.score, 0.8)
+        self.assertEqual(source.excluded_llm_metadata_keys, ["file_name", "file_path"])
 
 
 class StoragePathValidationTests(unittest.TestCase):

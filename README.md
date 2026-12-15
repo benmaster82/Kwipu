@@ -6,7 +6,8 @@
 
 [![Python 3.12+](https://img.shields.io/badge/python-3.12%2B-blue.svg)](https://www.python.org/downloads/)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
-[![Ollama](https://img.shields.io/badge/LLM-Ollama-orange.svg)](https://ollama.com/)
+[![Ollama](https://img.shields.io/badge/models-Ollama-orange.svg)](https://ollama.com/)
+[![Pithos](https://img.shields.io/badge/local%20LLM-Pithos-blue.svg)](https://github.com/benmaster82/Pithos)
 [![LlamaIndex](https://img.shields.io/badge/framework-LlamaIndex-purple.svg)](https://www.llamaindex.ai/)
 [![Obsidian Compatible](https://img.shields.io/badge/Obsidian-compatible-7C3AED.svg)](https://obsidian.md/)
 [![MCP Server](https://img.shields.io/badge/MCP-compatible-blue.svg)](https://modelcontextprotocol.io/)
@@ -16,7 +17,73 @@
 
 Kwipu turns a folder of documents into a property-graph RAG index that you can explore and query from an interactive terminal, a 3D web interface, or an MCP client. It works with ordinary knowledge folders and Obsidian-style vaults.
 
-> **About “fully local”:** Kwipu can run fully locally when you select a local Ollama LLM and embedding model. The intentional default LLM is `gpt-oss:20b-cloud`, which can send document chunks, retrieved context, and questions to its provider. [Choose cloud or local before indexing](#choose-cloud-or-local).
+**Use your Pithos model with Kwipu.** Kwipu searches your documents and tracks the sources. Pithos runs the language model that extracts relations and writes answers. Ollama supplies the embeddings for semantic search. [Set up Pithos with Kwipu](#pithos-as-an-alternative-llm-provider).
+
+> **About “fully local”:** Use a local language model through Pithos or Ollama, plus a local Ollama embedding model. The default LLM is `gpt-oss:20b-cloud`, which can send document chunks, retrieved context and questions to its provider. [Choose cloud or local before indexing](#choose-cloud-or-local).
+
+## Pithos as an alternative LLM provider
+
+Pair Kwipu with an existing [Pithos](https://github.com/benmaster82/Pithos) chat
+server to ask questions over your own documents using the GGUF chat model you
+already run. During indexing, Pithos extracts semantic relations from document
+chunks. At query time, Kwipu retrieves the relevant passages and sends them to
+Pithos to generate an answer with sources. **Ollama is required for embeddings**
+in both phases and is the default language model provider.
+
+Kwipu uses the OpenAI-compatible `/v1/models` and `/v1/chat/completions` endpoints.
+The integration was tested with Pithos 0.9.1 running `Qwen3.6-35B-A3B-Q4_K_M`
+and Ollama running `nomic-embed-text` on a local document collection. Explore the
+[indexing and query flows on the landing page](https://benmaster82.github.io/Kwipu/#pithos).
+
+Install the optional adapter in the Kwipu virtual environment:
+
+```powershell
+.\.venv\Scripts\python.exe -m pip install -r requirements-pithos.txt
+```
+
+Start your existing Pithos chat server with a supported GGUF model. The default
+API base is `http://127.0.0.1:8080/v1`. Keep Ollama running and make the embedding
+model available with `ollama pull nomic-embed-text`. List the model loaded in Pithos:
+
+```powershell
+Invoke-RestMethod http://127.0.0.1:8080/v1/models | ConvertTo-Json -Depth 5
+```
+
+Apply the following configuration in **every** Kwipu process (terminal/indexer,
+API bridge, or the MCP client's environment), replacing the model ID:
+
+```powershell
+$env:KWIPU_LLM_PROVIDER = "pithos"
+$env:KWIPU_LLM_MODEL = "EXACT_ID_FROM_PITHOS_MODELS"
+$env:KWIPU_PITHOS_BASE_URL = "http://127.0.0.1:8080/v1"
+$env:KWIPU_PITHOS_CONTEXT_WINDOW = "8192"
+$env:KWIPU_PITHOS_MAX_TOKENS = "2048"
+$env:KWIPU_OLLAMA_BASE_URL = "http://localhost:11434"
+$env:KWIPU_EMBED_MODEL = "nomic-embed-text"
+```
+
+Then use the normal terminal, bridge and frontend commands below. Set the context
+window to the actual Pithos `--ctx` value; Kwipu defaults conservatively to 8192.
+The output token budget must be smaller than that window. Choose a chat model;
+Pithos decision-only models exposing `/v1/systemone` cannot generate RAG answers.
+No LLM is downloaded automatically and no Ollama LLM is required in Pithos mode.
+`KWIPU_LLM_MODEL` must be explicitly set in this mode.
+
+| Setting | Default | Purpose |
+| --- | --- | --- |
+| `KWIPU_LLM_PROVIDER` | `ollama` | `ollama` or `pithos`, for the LLM only |
+| `KWIPU_PITHOS_BASE_URL` | `http://127.0.0.1:8080/v1` | OpenAI-compatible API base, including `/v1` |
+| `KWIPU_PITHOS_TIMEOUT` | `300` seconds | LLM request timeout |
+| `KWIPU_PITHOS_CONTEXT_WINDOW` | `8192` tokens | Actual server context capacity |
+| `KWIPU_PITHOS_MAX_TOKENS` | `2048` tokens | Maximum generated output |
+| `KWIPU_ALLOW_INSECURE_REMOTE_PITHOS` | disabled | Explicit opt-in for remote plaintext HTTP |
+
+Remote endpoints require HTTPS by default. Switching LLM providers can reuse an
+existing index with the same embedding model; rebuild it to re-extract semantic
+relations with the new LLM. `/health` reports `llm_provider` and a separate
+`pithos` probe; its `ollama` probe checks only the embedding model in Pithos mode.
+The overall health is degraded if either required service or the index is missing.
+An Ollama-only installation does not need the optional Pithos package.
 
 ## Choose your path
 
@@ -24,6 +91,7 @@ Kwipu turns a folder of documents into a property-graph RAG index that you can e
 |---|---|
 | Ask my notes directly in a terminal | [Terminal-only use](#terminal-only-use) |
 | Explore the graph and ask from a browser | [Quick start: web UI](#quick-start-web-ui) |
+| Use a GGUF chat model I already run in Pithos | [Pithos setup](#pithos-as-an-alternative-llm-provider) |
 | Use my own notes or Obsidian vault | [Use your own document folder](#use-your-own-document-folder) |
 | Connect an AI client over MCP | [MCP server](#mcp-server) |
 | Configure or deploy the system | [Configuration reference](#configuration-reference) |
@@ -108,14 +176,15 @@ For installation and commands, see [Terminal-only use](#terminal-only-use).
 
 ## Choose cloud or local
 
-Kwipu connects to an Ollama-compatible endpoint, which defaults to `http://localhost:11434`. A local endpoint does **not** by itself guarantee local model execution.
+Choose where the language model runs before indexing. Kwipu uses Ollama for embeddings at `http://localhost:11434` by default, and connects to Pithos separately when selected for the language model.
 
 | Mode | LLM | Data behavior | Before first use |
 |---|---|---|---|
 | Cloud default | `gpt-oss:20b-cloud` | Ollama can forward context and questions to the model provider. Review that provider's privacy, retention, and data-location policies. | `ollama pull gpt-oss:20b-cloud` |
 | Local example | `qwen2.5:7b` | Inference remains on the machine when both models and the Ollama endpoint are local. | `ollama pull qwen2.5:7b` |
+| Local Pithos | A GGUF chat model supported by Pithos | Indexing and question answering stay on the machine when both Pithos and Ollama run locally. | [Configure the Pithos provider](#pithos-as-an-alternative-llm-provider) |
 
-Both modes use the local embedding model in the default configuration:
+All three modes use the same local embedding model in the default configuration:
 
 ```powershell
 ollama pull nomic-embed-text
@@ -189,6 +258,10 @@ Kwipu reads source documents but does not rewrite them.
 
 ### 4. Make the models available
 
+For a Pithos language model, follow the [Pithos setup](#pithos-as-an-alternative-llm-provider)
+and pull only the embedding model in Ollama. The commands below show the Ollama
+language model options.
+
 Make sure Ollama is running. The Ollama desktop application may already run the service; otherwise keep this command open in **Terminal 1**:
 
 ```powershell
@@ -230,6 +303,9 @@ $env:KWIPU_LLM_MODEL = "gpt-oss:20b-cloud" # cloud default
 ```
 
 If you choose the local model, comment out the cloud line and uncomment the local line in **both** terminals.
+
+If you use Pithos, apply the [Pithos environment settings](#pithos-as-an-alternative-llm-provider)
+in both terminals, including the model ID returned by Pithos.
 
 > For a shared terminal/web setup, prefer environment variables over `geode_graph.py --llm-model`. CLI flags configure only that terminal process; they do not configure the bridge.
 

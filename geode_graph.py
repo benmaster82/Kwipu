@@ -73,7 +73,8 @@ from llama_index.core.indices.property_graph import (
     VectorContextRetriever,
     CustomPGRetriever,
 )
-from llama_index.core.graph_stores.types import EntityNode, Relation
+from llama_index.core.graph_stores.types import ChunkNode, EntityNode, Relation
+from llama_index.core.postprocessor.types import BaseNodePostprocessor
 from llama_index.core.schema import NodeWithScore, TextNode, Document
 from llama_index.llms.ollama import Ollama
 from llama_index.embeddings.ollama import OllamaEmbedding
@@ -83,6 +84,11 @@ from kwipu_config import (
     HASH_CACHE_FILE,
     KNOWLEDGE_DIR,
     MODEL_NAME,
+    LLM_PROVIDER,
+    PITHOS_BASE_URL,
+    PITHOS_TIMEOUT,
+    PITHOS_CONTEXT_WINDOW,
+    PITHOS_MAX_TOKENS,
     OLLAMA_BASE_URL,
     OLLAMA_TIMEOUT,
     QUERY_MAX_LENGTH,
@@ -213,11 +219,28 @@ def _init_llm(
     request_timeout: float = OLLAMA_TIMEOUT,
 ):
     """Initialize LLM and embedding model without doing network I/O."""
-    Settings.llm = Ollama(
-        model=model_name,
-        request_timeout=request_timeout,
-        base_url=base_url,
-    )
+    if LLM_PROVIDER == "pithos":
+        try:
+            from llama_index.llms.openai_like import OpenAILike
+        except ImportError as exc:
+            raise ImportError("Install Pithos support: pip install -r requirements-pithos.txt") from exc
+        Settings.llm = OpenAILike(
+            model=model_name,
+            api_base=PITHOS_BASE_URL,
+            api_key="pithos",
+            is_chat_model=True,
+            is_function_calling_model=False,
+            context_window=PITHOS_CONTEXT_WINDOW,
+            max_tokens=PITHOS_MAX_TOKENS,
+            timeout=PITHOS_TIMEOUT,
+            max_retries=0,
+        )
+    else:
+        Settings.llm = Ollama(
+            model=model_name,
+            request_timeout=request_timeout,
+            base_url=base_url,
+        )
     Settings.embed_model = OllamaEmbedding(
         model_name=embed_model,
         base_url=base_url,
@@ -240,7 +263,9 @@ SYSTEM_PROMPT = (
     "Do not omit cited information that answers the question.\n"
     "3. If the answer involves multiple files, state which files are involved and "
     "quote the connecting fact from each.\n"
-    "4. Always cite source file names in square brackets (e.g. [document.md]).\n"
+    "4. Cite the exact file_name shown with the passage supporting each fact, in square brackets (e.g. [document.md]). "
+    "For dates and amounts, check that the requested date and the value are in that same passage. "
+    "Use the passage itself to verify any facts suggested by the graph.\n"
     "5. When quoting actions or facts, preserve the original meaning. "
     "If a document says someone WILL do something, report it as a future action.\n"
     "6. When the user asks what to do BEFORE an event, include ALL tasks, preparations, "
@@ -254,6 +279,27 @@ SYSTEM_PROMPT = (
 )
 
 qa_template = PromptTemplate(SYSTEM_PROMPT)
+
+
+def _retrieved_chunk(chunk: ChunkNode) -> TextNode:
+    file_name = chunk.properties.get("file_name")
+    metadata = {"file_name": file_name} if isinstance(file_name, str) and file_name else {}
+    return TextNode(text=chunk.text, id_=str(chunk.id), metadata=metadata)
+
+
+class SourceFilenamePostprocessor(BaseNodePostprocessor):
+    """Expose the stored filename in the LLM context, including for existing indexes."""
+
+    def _postprocess_nodes(self, nodes, query_bundle=None):
+        result = []
+        for item in nodes:
+            node = item.node
+            if node.metadata.get("file_name") and "file_name" in node.excluded_llm_metadata_keys:
+                keys = [key for key in node.excluded_llm_metadata_keys if key != "file_name"]
+                node = node.model_copy(update={"excluded_llm_metadata_keys": keys})
+                item = NodeWithScore(node=node, score=item.score)
+            result.append(item)
+        return result
 
 
 # ==========================================
@@ -376,9 +422,9 @@ class BM25ChunkRetriever(CustomPGRetriever):
                 scored.append((nid, text, score))
 
         scored.sort(key=lambda x: x[2], reverse=True)
-        for nid, text, score in scored[: self.TOP_K]:
+        for nid, _, score in scored[: self.TOP_K]:
             results.append(
-                NodeWithScore(node=TextNode(text=text, id_=nid), score=score)
+                NodeWithScore(node=_retrieved_chunk(all_nodes[nid]), score=score)
             )
 
         return results
@@ -446,7 +492,7 @@ class TemporalMetadataRetriever(CustomPGRetriever):
 
             if score > 0:
                 results.append(
-                    NodeWithScore(node=TextNode(text=text, id_=str(nid)), score=score)
+                    NodeWithScore(node=_retrieved_chunk(data), score=score)
                 )
 
         results.sort(key=lambda x: x.score, reverse=True)
@@ -1593,6 +1639,7 @@ class WritHerGraphRAG:
         self._query_engine = self.index.as_query_engine(
             text_qa_template=qa_template,
             sub_retrievers=sub_retrievers,
+            node_postprocessors=[SourceFilenamePostprocessor()],
         )
         self._retrievers_dirty = False
 
@@ -1986,7 +2033,7 @@ def _check_ollama_available(
             available_models.add(name.split(":")[0])
 
     missing = []
-    if model_name not in available_models and model_name.split(":")[0] not in available_models:
+    if LLM_PROVIDER == "ollama" and model_name not in available_models and model_name.split(":")[0] not in available_models:
         missing.append(model_name)
     if embed_model not in available_models and embed_model.split(":")[0] not in available_models:
         missing.append(embed_model)
@@ -2003,6 +2050,12 @@ def _check_ollama_available(
         )
         return False
 
+    if LLM_PROVIDER == "pithos":
+        from kwipu_providers import probe_pithos
+        result = probe_pithos(model_name, PITHOS_BASE_URL, PITHOS_TIMEOUT)
+        if result["status"] != "ok":
+            console.print(Panel(result["detail"], title="Pithos unavailable", border_style="red"), markup=False)
+            return False
     return True
 
 

@@ -42,6 +42,22 @@ jobs:
       - name: Run Python unit tests
         run: python -m unittest discover -s tests -p "test_*.py" -v
 
+  pithos:
+    name: Optional Pithos adapter
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      PYTHONUTF8: "1"
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - name: Install optional Pithos dependencies
+        run: python -m pip install -r requirements-pithos.txt
+      - name: Verify provider HTTP contracts
+        run: python -m unittest discover -s tests -p "test_pithos.py" -v
+
   frontend:
     name: Frontend · Node 20
     runs-on: ubuntu-24.04

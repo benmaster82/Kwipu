@@ -66,6 +66,8 @@ export interface HealthResponse {
   embed_model: string;
   property_graph: PropertyGraphHealth;
   ollama: OllamaHealth;
+  llm_provider?: "ollama" | "pithos";
+  pithos?: OllamaHealth | null;
 }
 
 export interface SnapshotStats {
