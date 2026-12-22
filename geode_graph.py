@@ -111,6 +111,7 @@ from kwipu_storage import (
 from lang_config import (
     tokenize,
     detect_language,
+    extract_chinese_dates,
     extract_date_tokens,
     fallback_relation,
     match_relation,
@@ -445,10 +446,11 @@ class TemporalMetadataRetriever(CustomPGRetriever):
         """Search for relevant documents based on dates, tags and metadata in any language."""
         results = []
 
-        query_date_tokens = extract_date_tokens(query_str)
+        query_dates = extract_chinese_dates(query_str)
+        query_date_tokens = extract_date_tokens(query_str, include_chinese=False)
         query_tokens = tokenize(query_str)
 
-        is_temporal_query = bool(query_date_tokens) or bool(
+        is_temporal_query = bool(query_dates or query_date_tokens) or bool(
             ALL_TEMPORAL_KEYWORDS.intersection(set(query_tokens))
         )
 
@@ -468,7 +470,16 @@ class TemporalMetadataRetriever(CustomPGRetriever):
             score = 0.0
             text_lower = text.lower()
 
-            # 1. Date matching
+            # Compare calendar components on both sides. A month-only query
+            # can match dated notes, while a day query requires the same day.
+            date_matches = 0
+            if query_dates:
+                document_dates = extract_chinese_dates(text)
+                document_months = {(year, month, None) for year, month, _ in document_dates}
+                date_matches = len(query_dates & (document_dates | document_months))
+                score += 3.0 * date_matches
+
+            # 1. Existing date matching for other languages and formats.
             for dt in query_date_tokens:
                 if dt in text_lower:
                     score += 3.0
@@ -491,12 +502,10 @@ class TemporalMetadataRetriever(CustomPGRetriever):
                         score += 1.5
 
             if score > 0:
-                results.append(
-                    NodeWithScore(node=_retrieved_chunk(data), score=score)
-                )
+                results.append((date_matches, NodeWithScore(node=_retrieved_chunk(data), score=score)))
 
-        results.sort(key=lambda x: x.score, reverse=True)
-        return results[: self.TOP_K]
+        results.sort(key=lambda result: (result[0], result[1].score), reverse=True)
+        return [node for _, node in results[: self.TOP_K]]
 
 
 # ==========================================

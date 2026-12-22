@@ -21,6 +21,20 @@ Kwipu turns a folder of documents into a property-graph RAG index that you can e
 
 > **About “fully local”:** Use a local language model through Pithos or Ollama, plus a local Ollama embedding model. The default LLM is `gpt-oss:20b-cloud`, which can send document chunks, retrieved context and questions to its provider. [Choose cloud or local before indexing](#choose-cloud-or-local).
 
+## Chinese lexical retrieval
+
+Chinese text now participates in BM25 keyword retrieval through deterministic,
+overlapping Han-character bigrams without installing another dependency.
+Mixed Chinese/Latin terms (e.g. Redis and 数据库), common temporal keywords,
+Chinese year/month/day forms, and a small set of wikilink relation patterns
+are supported. Chinese lexical retrieval is a first step for issue #1, not
+full Chinese word segmentation or Japanese/Korean support. Han-only strings
+may be ambiguous; the heuristic does not identify text containing kana or
+Hangul as Chinese. Existing Latin tokenization is unchanged. Restart long-running
+query processes so their cached BM25 statistics use the new tokenizer.
+Rebuild the index if you want existing wikilinks re-extracted using the
+new relation patterns. No model or embedding accuracy change is claimed.
+
 ## Pithos as an alternative LLM provider
 
 Pair Kwipu with an existing [Pithos](https://github.com/benmaster82/Pithos) chat
