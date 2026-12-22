@@ -4,6 +4,7 @@ import unittest
 
 from lang_config import (
     detect_language,
+    extract_chinese_dates,
     extract_date_tokens,
     fallback_relation,
     match_relation,
@@ -44,6 +45,11 @@ class ChineseLanguageTests(unittest.TestCase):
             self.assertNotIn("一月", tokens)
         self.assertIn("三月", extract_date_tokens("2026年3月"))
         self.assertIn("january", extract_date_tokens("January 2026"))
+
+    def test_normalized_dates_keep_month_and_day_precision(self):
+        self.assertEqual(extract_chinese_dates("2026年11月22日 2026年十一月22日"), {(2026, 11, 22)})
+        self.assertEqual(extract_chinese_dates("2026年十一月 2026年01月"), {(2026, 11, None), (2026, 1, None)})
+        self.assertEqual(extract_chinese_dates("2026年二月29日 2026年11月99日"), set())
 
     def test_temporal_terms_and_wikilink_inference(self):
         tokens = tokenize("截止日期和会议")
@@ -89,6 +95,30 @@ class ChineseRetrieverTests(unittest.TestCase):
         self.assertTrue(result)
         self.assertEqual(result[0].node_id, "nov")
         self.assertEqual(result[0].metadata["file_name"], "nov.md")
+
+    def test_temporal_retriever_prefers_same_day_across_month_spellings(self):
+        from geode_graph import TemporalMetadataRetriever
+        from llama_index.core.graph_stores import SimplePropertyGraphStore
+        from llama_index.core.graph_stores.types import ChunkNode
+
+        graph = SimplePropertyGraphStore()
+        graph.upsert_nodes([
+            ChunkNode(id_="wrong-day", text="2026年十一月23日青岚项目会议记录，决定采用绿色部署方案。"),
+            ChunkNode(id_="month-only", text="2026年十一月青岚项目会议记录，决定稍后讨论发布计划。"),
+            ChunkNode(id_="right-day", text="2026年11月22日青岚项目会议记录，决定采用蓝色部署方案。"),
+            ChunkNode(id_="wrong-year", text="2025年十一月22日青岚项目会议记录，决定暂缓部署。"),
+        ])
+        retriever = TemporalMetadataRetriever(graph)
+        cases = {
+            "青岚项目2026年十一月22日会议": "right-day",
+            "青岚项目2026年11月22日会议": "right-day",
+            "青岚项目2026年11月23日会议": "wrong-day",
+        }
+        for query, expected in cases.items():
+            with self.subTest(query=query):
+                self.assertEqual(retriever.retrieve(query)[0].node_id, expected)
+        month_results = retriever.retrieve("2026年十一月的会议")
+        self.assertEqual({hit.node_id for hit in month_results[:3]}, {"month-only", "right-day", "wrong-day"})
 
 
 if __name__ == "__main__":

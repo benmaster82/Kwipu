@@ -6,6 +6,7 @@ Auto-detection based on script, stopwords and patterns.
 """
 
 import re
+from datetime import date
 import unicodedata
 from collections import Counter
 
@@ -443,7 +444,7 @@ def _build_date_regex() -> re.Pattern:
     zh_months = "|".join(sorted(MONTH_NAMES["zh"], key=len, reverse=True))
 
     pattern = (
-        rf"(?:\d{{4}}年\s*(?:(?:1[0-2]|0?[1-9])月|{zh_months})(?:\s*(?:3[01]|[12]\d|0?[1-9])日)?)|"
+        rf"(?P<zh_year>\d{{4}})年\s*(?P<zh_month>(?:1[0-2]|0?[1-9])月|{zh_months})(?:\s*(?P<zh_day>\d{{1,2}})日)?|"
         rf"(?:(?:{months_pattern})\s+\d{{4}})|"
         rf"(?:\d{{4}}[-/]\d{{2}}(?:[-/]\d{{2}})?)|"
         rf"(?:\d{{1,2}}\s+(?:{months_pattern})\s+\d{{4}})|"
@@ -453,32 +454,44 @@ def _build_date_regex() -> re.Pattern:
 
 
 _DATE_RE = _build_date_regex()
+_ZH_MONTH_BY_NUMBER = {int(number): name for name, number in MONTH_NAMES["zh"].items()}
 
 
-def extract_date_tokens(text: str) -> list[str]:
+def _chinese_month_number(month: str) -> int:
+    return int(MONTH_NAMES["zh"].get(month, month[:-1]))
+
+
+def extract_chinese_dates(text: str) -> set[tuple[int, int, int | None]]:
+    """Return Chinese year/month dates with an optional, validated day."""
+    dates = set()
+    for match in _DATE_RE.finditer(text):
+        if match["zh_year"] is None:
+            continue
+        year = int(match["zh_year"])
+        month = _chinese_month_number(match["zh_month"])
+        day = int(match["zh_day"]) if match["zh_day"] else None
+        try:
+            date(year, month, day if day is not None else 1)
+        except ValueError:
+            continue
+        dates.add((year, month, day))
+    return dates
+
+
+def extract_date_tokens(text: str, *, include_chinese: bool = True) -> list[str]:
     """Extract normalized temporal tokens from text in any supported language."""
     tokens = []
     for match in _DATE_RE.finditer(text):
+        if match["zh_year"] is not None:
+            if include_chinese:
+                month = _chinese_month_number(match["zh_month"])
+                tokens.extend((_normalize_token(match[0]), _ZH_MONTH_BY_NUMBER[month], match["zh_year"]))
+            continue
         date_str = match.group(0).lower()
         tokens.append(_normalize_token(date_str))
-        # A Han month name can contain a shorter month name (十一月 vs 一月).
-        # Normalize numerical Chinese month spelling to that same single token.
-        zh_month = re.search(r"年\s*(1[0-2]|0?[1-9])月", date_str)
-        if zh_month:
-            month_number = f"{int(zh_month.group(1)):02}"
-            tokens.extend(name for name, number in MONTH_NAMES["zh"].items()
-                          if number == month_number)
-        elif _HAN_RE.search(date_str):
-            month_name = next(
-                (name for name in sorted(MONTH_NAMES["zh"], key=len, reverse=True)
-                 if name in date_str), None
-            )
-            if month_name:
+        for month_name in _ALL_MONTHS:
+            if month_name in date_str:
                 tokens.append(month_name)
-        else:
-            for month_name in _ALL_MONTHS:
-                if month_name in date_str:
-                    tokens.append(month_name)
         year_match = re.search(r"\d{4}", date_str)
         if year_match:
             tokens.append(year_match.group(0))
