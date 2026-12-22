@@ -1,8 +1,8 @@
 """
 Multilingual configuration for Geode Graph.
 
-Supported languages: Italian, English, French, German, Spanish, Portuguese.
-Auto-detection based on stopwords and patterns.
+Supported languages: Italian, English, French, German, Spanish, Portuguese, Chinese.
+Auto-detection based on script, stopwords and patterns.
 """
 
 import re
@@ -13,6 +13,9 @@ from collections import Counter
 # STOPWORDS BY LANGUAGE
 # ==========================================
 STOPWORDS = {
+    "zh": frozenset(
+        "的 了 和 是 在 与 或 及 这 那 一个 我们 你们 他们 但是 因此 以及 这个 那个".split()
+    ),
     "it": frozenset(
         "il lo la i gli le un uno una di del dello della dei degli delle "
         "a al allo alla ai agli alle da dal dallo dalla dai dagli dalle "
@@ -79,6 +82,11 @@ STOPWORDS = {
 # MONTH NAMES BY LANGUAGE
 # ==========================================
 MONTH_NAMES = {
+    "zh": {
+        "一月": "01", "二月": "02", "三月": "03", "四月": "04",
+        "五月": "05", "六月": "06", "七月": "07", "八月": "08",
+        "九月": "09", "十月": "10", "十一月": "11", "十二月": "12",
+    },
     "it": {
         "gennaio": "01", "febbraio": "02", "marzo": "03", "aprile": "04",
         "maggio": "05", "giugno": "06", "luglio": "07", "agosto": "08",
@@ -121,6 +129,7 @@ for lang, months in MONTH_NAMES.items():
 # TEMPORAL KEYWORDS BY LANGUAGE
 # ==========================================
 TEMPORAL_KEYWORDS = {
+    "zh": {"会议", "决定", "结果", "完成", "截止日期", "里程碑", "进度", "批准", "交付"},
     "it": {
         "riunione", "riunioni", "meeting", "kickoff", "review",
         "semestrale", "decisione", "decisioni", "risultato", "risultati",
@@ -168,6 +177,11 @@ for kws in TEMPORAL_KEYWORDS.values():
 # RELATION PATTERNS BY LANGUAGE (wikilink inference)
 # ==========================================
 RELATION_PATTERNS = {
+    "zh": [
+        (r"负责", "负责"),
+        (r"使用", "使用"),
+        (r"基于", "基于"),
+    ],
     "it": [
         (r"responsabile\s+(di|del|della|dello|degli|delle)", "E' responsabile di"),
         (r"coordinat[oa]\s+(da|di|del)", "E' coordinato da"),
@@ -310,6 +324,7 @@ RELATION_PATTERNS = {
 
 # Fallback relation per lingua
 FALLBACK_RELATION = {
+    "zh": "关联",
     "it": "E' collegato a",
     "en": "Is related to",
     "fr": "Est lie a",
@@ -322,6 +337,29 @@ FALLBACK_RELATION = {
 # TOKENIZATION
 # ==========================================
 _TOKEN_RE = re.compile(r"[a-zA-Z\u00C0-\u024F0-9]+")
+_HAN_RANGE = r"\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\U00020000-\U0002fa1f"
+_HAN_RE = re.compile(rf"[{_HAN_RANGE}]+")
+_MIXED_TOKEN_RE = re.compile(rf"[{_HAN_RANGE}]+|[a-zA-Z\u00C0-\u024F0-9]+")
+_KANA_OR_HANGUL = re.compile(
+    r"[\u3040-\u30ff\u31f0-\u31ff\u1100-\u11ff\u3130-\u318f\uac00-\ud7af]"
+)
+
+
+def _han_tokens(run: str, stopwords: frozenset) -> list[str]:
+    """Dependency-free overlapping bigrams for a contiguous Han run.
+
+    This is lexical indexing, not linguistic word segmentation. An isolated
+    Han character is retained; neither punctuation nor Latin words can bridge
+    an n-gram. Keep explicit temporal terms so the temporal retriever can
+    recognize terms longer than two characters.
+    """
+    tokens = [run] if len(run) == 1 else [run[i:i + 2] for i in range(len(run) - 1)]
+    tokens = [token for token in tokens if token not in stopwords]
+    for keyword in sorted(TEMPORAL_KEYWORDS["zh"]):
+        if len(keyword) > 2:
+            tokens.extend([keyword] * run.count(keyword))
+    return tokens
+
 
 
 def _normalize_token(token: str) -> str:
@@ -348,12 +386,21 @@ def tokenize(text: str, lang: str | None = None) -> list[str]:
     If lang is None, uses the union of all stopwords (safe for multilingual content).
     """
     sw = STOPWORDS.get(lang, _ALL_STOPWORDS) if lang else _ALL_STOPWORDS
-    raw_tokens = _TOKEN_RE.findall(text)
-    return [
-        _normalize_token(t)
-        for t in raw_tokens
-        if len(t) > 2 and _normalize_token(t) not in sw
-    ]
+    if lang not in (None, "zh"):
+        raw_tokens = _TOKEN_RE.findall(text)
+        return [
+            _normalize_token(t)
+            for t in raw_tokens
+            if len(t) > 2 and _normalize_token(t) not in sw
+        ]
+
+    tokens = []
+    for token in _MIXED_TOKEN_RE.findall(text):
+        if _HAN_RE.fullmatch(token):
+            tokens.extend(_han_tokens(token, sw))
+        elif len(token) > 2 and _normalize_token(token) not in sw:
+            tokens.append(_normalize_token(token))
+    return tokens
 
 
 # ==========================================
@@ -362,8 +409,12 @@ def tokenize(text: str, lang: str | None = None) -> list[str]:
 def detect_language(text: str) -> str:
     """Detect text language based on stopword frequency.
 
-    Returns language code (it, en, fr, de, es, pt). Default: 'en'.
+    Returns language code (it, en, fr, de, es, pt, zh). Default: 'en'.
     """
+    # Han-only text is ambiguous (e.g. Japanese kanji); prioritize Chinese only
+    # when no kana or Hangul is present. This is a heuristic, not a classifier.
+    if _HAN_RE.search(text) and not _KANA_OR_HANGUL.search(text):
+        return "zh"
     text_lower = text.lower()
     raw_tokens = _TOKEN_RE.findall(text_lower)
     normalized = [_normalize_token(t) for t in raw_tokens]
@@ -389,8 +440,10 @@ def _build_date_regex() -> re.Pattern:
     for months in MONTH_NAMES.values():
         all_month_names.extend(months.keys())
     months_pattern = "|".join(sorted(all_month_names, key=len, reverse=True))
+    zh_months = "|".join(sorted(MONTH_NAMES["zh"], key=len, reverse=True))
 
     pattern = (
+        rf"(?:\d{{4}}年\s*(?:(?:1[0-2]|0?[1-9])月|{zh_months})(?:\s*(?:3[01]|[12]\d|0?[1-9])日)?)|"
         rf"(?:(?:{months_pattern})\s+\d{{4}})|"
         rf"(?:\d{{4}}[-/]\d{{2}}(?:[-/]\d{{2}})?)|"
         rf"(?:\d{{1,2}}\s+(?:{months_pattern})\s+\d{{4}})|"
@@ -408,10 +461,24 @@ def extract_date_tokens(text: str) -> list[str]:
     for match in _DATE_RE.finditer(text):
         date_str = match.group(0).lower()
         tokens.append(_normalize_token(date_str))
-        # Extract individual components
-        for month_name in _ALL_MONTHS:
-            if month_name in date_str:
+        # A Han month name can contain a shorter month name (十一月 vs 一月).
+        # Normalize numerical Chinese month spelling to that same single token.
+        zh_month = re.search(r"年\s*(1[0-2]|0?[1-9])月", date_str)
+        if zh_month:
+            month_number = f"{int(zh_month.group(1)):02}"
+            tokens.extend(name for name, number in MONTH_NAMES["zh"].items()
+                          if number == month_number)
+        elif _HAN_RE.search(date_str):
+            month_name = next(
+                (name for name in sorted(MONTH_NAMES["zh"], key=len, reverse=True)
+                 if name in date_str), None
+            )
+            if month_name:
                 tokens.append(month_name)
+        else:
+            for month_name in _ALL_MONTHS:
+                if month_name in date_str:
+                    tokens.append(month_name)
         year_match = re.search(r"\d{4}", date_str)
         if year_match:
             tokens.append(year_match.group(0))
@@ -421,10 +488,14 @@ def extract_date_tokens(text: str) -> list[str]:
 # ==========================================
 # MULTILINGUAL RELATION INFERENCE
 # ==========================================
-# Patterns are anchored at a word start so stems never match inside other
-# words (e.g. "uses?" inside "because").
+# Latin patterns are anchored at a word start so stems never match inside other
+# words (e.g. "uses?" inside "because"). Han text has no space-delimited words;
+# its explicitly limited patterns match character sequences instead.
 _COMPILED_RELATION_PATTERNS = {
-    lang: [(re.compile(rf"\b(?:{pattern})"), relation) for pattern, relation in patterns]
+    lang: [
+        (re.compile(pattern if lang == "zh" else rf"\b(?:{pattern})"), relation)
+        for pattern, relation in patterns
+    ]
     for lang, patterns in RELATION_PATTERNS.items()
 }
 
@@ -440,6 +511,8 @@ def match_relation(text: str, lang: str | None = None) -> str | None:
         langs.remove(lang)
         langs.insert(0, lang)
     for candidate in langs:
+        if candidate == "zh" and lang != "zh" and _KANA_OR_HANGUL.search(text):
+            continue
         for pattern, relation in _COMPILED_RELATION_PATTERNS[candidate]:
             if pattern.search(normalized):
                 return relation
