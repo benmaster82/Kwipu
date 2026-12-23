@@ -33,6 +33,28 @@ class RetrievalSourceTests(unittest.TestCase):
                 self.assertEqual(result.metadata["file_name"], "gennaio.pdf")
                 self.assertIn("file_name: gennaio.pdf", result.get_content(metadata_mode=MetadataMode.LLM))
 
+    def test_bm25_retriever_refreshes_corpus_after_new_nodes_and_handles_stopword_only_chunks(self):
+        graph = SimplePropertyGraphStore()
+        graph.upsert_nodes([
+            ChunkNode(
+                id_="stop-only",
+                text="the and or but not is are was were in on at to for",
+                properties={"file_name": "stop.md"},
+            ),
+        ])
+        retriever = geode_graph.BM25ChunkRetriever(graph)
+        self.assertEqual(retriever.retrieve("quantum"), [])
+
+        graph.upsert_nodes([
+            ChunkNode(
+                id_="new-doc",
+                text="Quantum cryptography protocol notes and benchmark measurements.",
+                properties={"file_name": "quantum.md"},
+            ),
+        ])
+        hits = retriever.retrieve("quantum cryptography")
+        self.assertEqual([hit.node_id for hit in hits], ["new-doc"])
+
     def test_vector_source_filename_is_shown_without_exposing_file_path(self):
         source = TextNode(text="Netto 1.720 EUR.", metadata={"file_name": "gennaio.pdf", "file_path": "private"},
                           excluded_llm_metadata_keys=["file_name", "file_path"])

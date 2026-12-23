@@ -33,6 +33,14 @@ class McpToolTests(unittest.TestCase):
                     score="bad",
                     node=SimpleNamespace(id_="chunk-2", metadata={}),
                 ),
+                SimpleNamespace(
+                    score=float("nan"),
+                    node=SimpleNamespace(id_="chunk-3", metadata={}),
+                ),
+                SimpleNamespace(
+                    score=True,
+                    node=SimpleNamespace(id_="chunk-4", metadata={}),
+                ),
                 SimpleNamespace(score=1, node=SimpleNamespace(id_="")),
             ]
         )
@@ -44,6 +52,8 @@ class McpToolTests(unittest.TestCase):
                 "citations": [
                     {"node_id": "chunk-1", "file_name": "A.md", "score": 0.8},
                     {"node_id": "chunk-2", "file_name": None, "score": None},
+                    {"node_id": "chunk-3", "file_name": None, "score": None},
+                    {"node_id": "chunk-4", "file_name": None, "score": None},
                 ],
             },
         )

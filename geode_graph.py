@@ -24,7 +24,7 @@ import threading
 import asyncio
 from pathlib import Path
 from collections import defaultdict, Counter
-from typing import NamedTuple
+from typing import Any, NamedTuple
 
 # Fix for Windows: avoid "Event loop is closed" with ProactorEventLoop
 if sys.platform == "win32":
@@ -340,14 +340,20 @@ class BM25ChunkRetriever(CustomPGRetriever):
         self._avg_dl = 0
         self._doc_count = 0
         self._corpus_built = False
+        self._corpus_signature = None
 
-    def _build_corpus_stats(self, chunks: list[tuple[str, str]]):
+    def _build_corpus_stats(self, chunks: list[tuple[Any, str]]):
         """Compute IDF and average document length."""
-        if self._corpus_built:
+        signature = tuple(chunks)
+        if self._corpus_built and self._corpus_signature == signature:
             return
 
+        self._idf_cache = {}
         self._doc_count = len(chunks)
         if self._doc_count == 0:
+            self._avg_dl = 0
+            self._corpus_built = False
+            self._corpus_signature = None
             return
 
         total_len = 0
@@ -360,7 +366,7 @@ class BM25ChunkRetriever(CustomPGRetriever):
             for t in unique_tokens:
                 df[t] += 1
 
-        self._avg_dl = total_len / self._doc_count if self._doc_count > 0 else 1
+        self._avg_dl = total_len / self._doc_count if total_len > 0 else 1.0
 
         for token, freq in df.items():
             self._idf_cache[token] = math.log(
@@ -368,6 +374,7 @@ class BM25ChunkRetriever(CustomPGRetriever):
             )
 
         self._corpus_built = True
+        self._corpus_signature = signature
 
     def _bm25_score(self, query_tokens: list[str], doc_text: str) -> float:
         """Compute BM25 score for a document."""
@@ -403,7 +410,7 @@ class BM25ChunkRetriever(CustomPGRetriever):
             for nid, data in all_nodes.items():
                 text = getattr(data, "text", None)
                 if text and len(text.strip()) > 20:
-                    chunks.append((str(nid), text))
+                    chunks.append((nid, text))
         except Exception:
             return results
 
