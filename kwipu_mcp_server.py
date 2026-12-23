@@ -24,6 +24,7 @@ Usage:
     }
 """
 
+import math
 import os
 import sys
 import threading
@@ -96,10 +97,14 @@ def detailed_query_result(response: Any) -> dict[str, Any]:
         metadata = getattr(node, "metadata", None)
         file_name = metadata.get("file_name") if isinstance(metadata, dict) else None
         raw_score = getattr(source_node, "score", None)
-        try:
-            score = float(raw_score) if raw_score is not None else None
-        except (TypeError, ValueError):
+        if raw_score is None or isinstance(raw_score, bool):
             score = None
+        else:
+            try:
+                parsed_score = float(raw_score)
+                score = parsed_score if math.isfinite(parsed_score) else None
+            except (TypeError, ValueError):
+                score = None
         citations.append(
             {
                 "node_id": node_id,

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 import os
 from threading import Lock
 from typing import Any
@@ -58,12 +59,13 @@ def get_rag() -> WritHerGraphRAG:
 
 def _score(source_node: Any) -> float | None:
     value = getattr(source_node, "score", None)
-    if value is None:
+    if value is None or isinstance(value, bool):
         return None
     try:
-        return float(value)
+        parsed = float(value)
     except (TypeError, ValueError):
         return None
+    return parsed if math.isfinite(parsed) else None
 
 
 def _citations(response: Any) -> list[Citation]:

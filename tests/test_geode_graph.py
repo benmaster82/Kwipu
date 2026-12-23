@@ -1,4 +1,5 @@
 import contextlib
+from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 from pathlib import Path
@@ -32,6 +33,62 @@ class RetrievalSourceTests(unittest.TestCase):
                 self.assertEqual(result.node_id, "jan")
                 self.assertEqual(result.metadata["file_name"], "gennaio.pdf")
                 self.assertIn("file_name: gennaio.pdf", result.get_content(metadata_mode=MetadataMode.LLM))
+
+    def test_bm25_retriever_refreshes_corpus_after_new_nodes_and_handles_stopword_only_chunks(self):
+        graph = SimplePropertyGraphStore()
+        graph.upsert_nodes([
+            ChunkNode(
+                id_="stop-only",
+                text="the and or but not is are was were in on at to for",
+                properties={"file_name": "stop.md"},
+            ),
+        ])
+        retriever = geode_graph.BM25ChunkRetriever(graph)
+        self.assertEqual(retriever.retrieve("quantum"), [])
+
+        graph.upsert_nodes([
+            ChunkNode(
+                id_="new-doc",
+                text="Quantum cryptography protocol notes and benchmark measurements.",
+                properties={"file_name": "quantum.md"},
+            ),
+        ])
+        hits = retriever.retrieve("quantum cryptography")
+        self.assertEqual([hit.node_id for hit in hits], ["new-doc"])
+
+    def test_bm25_retrieval_keeps_corpus_stats_during_a_concurrent_refresh(self):
+        graph = SimplePropertyGraphStore()
+        graph.upsert_nodes([
+            ChunkNode(id_="old", text="The inventory report records cedar shipments and totals."),
+        ])
+        retriever = geode_graph.BM25ChunkRetriever(graph)
+        initial = retriever.retrieve("cedar")[0].score
+        query_ready = threading.Event()
+        resume_query = threading.Event()
+        tokenize = geode_graph.tokenize
+
+        def pause_first_query(text):
+            if text == "cedar" and not query_ready.is_set():
+                query_ready.set()
+                if not resume_query.wait(timeout=5):
+                    raise TimeoutError("Second retrieval did not refresh the corpus")
+            return tokenize(text)
+
+        with mock.patch.object(geode_graph, "tokenize", side_effect=pause_first_query):
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                first = pool.submit(retriever.retrieve, "cedar")
+                try:
+                    self.assertTrue(query_ready.wait(timeout=5))
+                    graph.upsert_nodes([
+                        ChunkNode(id_="new", text="Additional warehouse inventory includes lanterns and compasses."),
+                    ])
+                    refreshed = retriever.retrieve("cedar")[0].score
+                    self.assertNotEqual(refreshed, initial)
+                finally:
+                    resume_query.set()
+                first_hit = first.result(timeout=5)[0]
+        self.assertEqual(first_hit.node_id, "old")
+        self.assertAlmostEqual(first_hit.score, initial)
 
     def test_vector_source_filename_is_shown_without_exposing_file_path(self):
         source = TextNode(text="Netto 1.720 EUR.", metadata={"file_name": "gennaio.pdf", "file_path": "private"},
