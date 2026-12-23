@@ -24,6 +24,8 @@ import threading
 import asyncio
 from pathlib import Path
 from collections import defaultdict, Counter
+from collections.abc import Mapping
+from types import MappingProxyType
 from typing import Any, NamedTuple
 
 # Fix for Windows: avoid "Event loop is closed" with ProactorEventLoop
@@ -328,6 +330,12 @@ def safe_print(*args, **kwargs):
 # ==========================================
 # BM25 CHUNK RETRIEVER
 # ==========================================
+class _BM25CorpusStats(NamedTuple):
+    signature: tuple[tuple[Any, str], ...]
+    idf: Mapping[str, float]
+    avg_doc_length: float
+
+
 class BM25ChunkRetriever(CustomPGRetriever):
     """Multilingual BM25-like retriever that searches text chunks in the graph."""
 
@@ -336,47 +344,38 @@ class BM25ChunkRetriever(CustomPGRetriever):
     TOP_K = 8
 
     def init(self, **kwargs):
-        self._idf_cache = {}
-        self._avg_dl = 0
-        self._doc_count = 0
-        self._corpus_built = False
-        self._corpus_signature = None
+        self._corpus_stats: _BM25CorpusStats | None = None
 
-    def _build_corpus_stats(self, chunks: list[tuple[Any, str]]):
-        """Compute IDF and average document length."""
+    def _build_corpus_stats(self, chunks: list[tuple[Any, str]]) -> _BM25CorpusStats:
+        """Return the complete statistics for this query's view of the corpus."""
         signature = tuple(chunks)
-        if self._corpus_built and self._corpus_signature == signature:
-            return
+        cached = self._corpus_stats
+        if cached is not None and cached.signature == signature:
+            return cached
 
-        self._idf_cache = {}
-        self._doc_count = len(chunks)
-        if self._doc_count == 0:
-            self._avg_dl = 0
-            self._corpus_built = False
-            self._corpus_signature = None
-            return
-
+        doc_count = len(chunks)
         total_len = 0
         df = Counter()
 
-        for _, text in chunks:
+        for _, text in signature:
             tokens = tokenize(text)  # Usa tokenizer multilingue
             total_len += len(tokens)
-            unique_tokens = set(tokens)
-            for t in unique_tokens:
-                df[t] += 1
+            df.update(set(tokens))
 
-        self._avg_dl = total_len / self._doc_count if total_len > 0 else 1.0
+        avg_doc_length = total_len / doc_count if total_len > 0 else 1.0
+        idf = {
+            token: math.log(1 + (doc_count - freq + 0.5) / (freq + 0.5))
+            for token, freq in df.items()
+        }
+        stats = _BM25CorpusStats(signature, MappingProxyType(idf), avg_doc_length)
+        # Publish one complete value. A concurrent refresh cannot change the
+        # statistics already selected by a reader.
+        self._corpus_stats = stats
+        return stats
 
-        for token, freq in df.items():
-            self._idf_cache[token] = math.log(
-                1 + (self._doc_count - freq + 0.5) / (freq + 0.5)
-            )
-
-        self._corpus_built = True
-        self._corpus_signature = signature
-
-    def _bm25_score(self, query_tokens: list[str], doc_text: str) -> float:
+    def _bm25_score(
+        self, query_tokens: list[str], doc_text: str, stats: _BM25CorpusStats
+    ) -> float:
         """Compute BM25 score for a document."""
         doc_tokens = tokenize(doc_text)
         doc_len = len(doc_tokens)
@@ -387,15 +386,15 @@ class BM25ChunkRetriever(CustomPGRetriever):
         score = 0.0
 
         for qt in query_tokens:
-            if qt not in self._idf_cache:
+            idf = stats.idf.get(qt)
+            if idf is None:
                 continue
             term_freq = tf.get(qt, 0)
             if term_freq == 0:
                 continue
-            idf = self._idf_cache[qt]
             numerator = term_freq * (self.K1 + 1)
             denominator = term_freq + self.K1 * (
-                1 - self.B + self.B * doc_len / self._avg_dl
+                1 - self.B + self.B * doc_len / stats.avg_doc_length
             )
             score += idf * numerator / denominator
 
@@ -417,7 +416,7 @@ class BM25ChunkRetriever(CustomPGRetriever):
         if not chunks:
             return results
 
-        self._build_corpus_stats(chunks)
+        stats = self._build_corpus_stats(chunks)
 
         query_tokens = tokenize(query_str)
         if not query_tokens:
@@ -425,7 +424,7 @@ class BM25ChunkRetriever(CustomPGRetriever):
 
         scored = []
         for nid, text in chunks:
-            score = self._bm25_score(query_tokens, text)
+            score = self._bm25_score(query_tokens, text, stats)
             if score > 0:
                 scored.append((nid, text, score))
 
