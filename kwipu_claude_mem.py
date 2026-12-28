@@ -1170,11 +1170,13 @@ def recall_vault_context(
         batch = client.observations_batch(merged_ids[:bounded_limit])
         if batch.get("ok"):
             verified_obs = list(batch.get("observations") or [])
+            verified_ids = _extract_verified_ids(verified_obs)
+            verified_id_set = set(verified_ids)
             return {
                 **sem,
                 "observations": verified_obs,
-                "observation_ids": _extract_verified_ids(verified_obs),
-                "timeline_ids": tl_ids,
+                "observation_ids": verified_ids,
+                "timeline_ids": [obs_id for obs_id in tl_ids if obs_id in verified_id_set],
                 "context": render_verified_context(verified_obs, eff_project),
                 "count": len(verified_obs),
             }
@@ -1185,7 +1187,7 @@ def recall_vault_context(
                 "count": 0,
                 "observations": [],
                 "observation_ids": [],
-                "timeline_ids": tl_ids,
+                "timeline_ids": [],
             }
 
     verified_fallback = filter_project_rows(sem.get("observations") or [], eff_project)

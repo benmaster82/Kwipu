@@ -638,6 +638,7 @@ class ClaudeMemReadOnlyBridgeTests(unittest.TestCase):
         self.assertNotIn(999, batch_body["ids"])
         self.assertIs(batch_body["countAccess"], False)
         self.assertEqual([o["id"] for o in recalled["observations"]], [21, 23])
+        self.assertEqual(recalled["timeline_ids"], [21, 23])
         self.assertEqual(recalled["count"], 2)
         self.assertIn("BM25 corpus refresh", recalled["context"])
         self.assertIn("Finite citation scores", recalled["context"])
@@ -672,8 +673,19 @@ class ClaudeMemReadOnlyBridgeTests(unittest.TestCase):
             ["/api/context/semantic", "/api/search", "/api/timeline", "/api/observations/batch"],
         )
         self.assertEqual([o["id"] for o in recalled_narrative["observations"]], [21, 23])
+        self.assertEqual(recalled_narrative["timeline_ids"], [21, 23])
         self.assertIn("BM25 corpus refresh", recalled_narrative["context"])
         self.assertNotIn("CONFIDENTIAL OTHER VAULT NOTE", recalled_narrative["context"])
+
+        self.state.routes["/api/observations/batch"] = lambda _p, _r: (403, {"error": "forbidden"})
+        refused = cm.recall_vault_context(
+            "how does kwipu keep bm25 corpus statistics consistent",
+            config=cfg,
+            include_timeline=True,
+        )
+        self.assertFalse(refused["ok"])
+        self.assertEqual(refused["error"], "http_error_403")
+        self.assertEqual(refused["timeline_ids"], [])
 
     def test_r2_security_refusal_health_repr_and_framing_guards(self) -> None:
         client = self._client()
