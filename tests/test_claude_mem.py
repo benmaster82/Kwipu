@@ -280,6 +280,13 @@ class ClaudeMemReadOnlyBridgeTests(unittest.TestCase):
                         "text": (
                             "### User Prompt #404\n"
                             "Discussed issue #505 in prose.\n"
+                            "| PR | Status |\n"
+                            "|---|---|\n"
+                            "| #79 | Ready |\n"
+                            "## Notes\n"
+                            "- #88\n"
+                            "| ID | Title |\n"
+                            "|---|---|\n"
                             "| #102 | Cross-project row must stay excluded |\n"
                             "| #202 | Valid table row |\n"
                             "Observation #303: Valid heading\n"
@@ -470,6 +477,119 @@ class ClaudeMemReadOnlyBridgeTests(unittest.TestCase):
         self.assertEqual([o["id"] for o in recalled["observations"]], [12])
         self.assertEqual(recalled["observations"][0]["text"], "full note")
         self.assertEqual(recalled["timeline_ids"], [12])
+
+    def test_r2_security_refusal_health_repr_and_framing_guards(self) -> None:
+        client = self._client()
+        self.assertNotIn("tok-secret-123", repr(client.config))
+        self.assertNotIn("tok-secret-123", str(client.config))
+
+        # Percent-encoded hostname loopback bypass rejected
+        self.assertFalse(cm.is_loopback_host("127.0.0.1%2eexample.com"))
+        self.assertEqual(
+            cm.validate_worker_url("http://127.0.0.1%2eexample.com:37777")[1],
+            "invalid_worker_url",
+        )
+
+        # /api/health rejects {} and isError payloads
+        self.state.routes["/api/health"] = lambda _p, _r: (200, {})
+        self.assertFalse(client.health()["ok"])
+        self.state.routes["/api/health"] = lambda _p, _r: (200, {"isError": True, "status": "ok"})
+        self.assertFalse(client.health()["ok"])
+
+        # /api/context/semantic must NOT fall back to /api/search on security/protocol refusals
+        self.state.routes["/api/search"] = lambda _p, _r: (200, {"observations": []})
+        for raw_resp in (
+            (302, {"Location": "http://127.0.0.1:9999/"}, b""),
+            (200, {"Content-Type": "application/json", "Content-Length": "+10"}, b"{}"),
+            (200, {"Content-Type": "application/json"}, b'{"context": "", "count": NaN}'),
+            (401, {"Content-Type": "application/json"}, b'{"error":"unauthorized"}'),
+        ):
+            self.state.requests.clear()
+            self.state.raw_routes["/api/context/semantic"] = raw_resp
+            sem_refused = client.semantic_context("12345678901234567890")
+            self.assertFalse(sem_refused["ok"])
+            self.assertEqual([r["path"].split("?", 1)[0] for r in self.state.requests], ["/api/context/semantic"])
+        self.state.raw_routes.pop("/api/context/semantic", None)
+
+        # observations_batch rejects isError and drops missing-id rows
+        self.state.routes["/api/observations/batch"] = lambda _p, _r: (200, {"isError": True, "observations": []})
+        self.assertFalse(client.observations_batch([1])["ok"])
+        self.state.routes["/api/observations/batch"] = lambda _p, _r: (
+            200,
+            {
+                "observations": [
+                    {"id": 7, "project": "kwipu-test"},
+                    {"project": "kwipu-test", "text": "missing id"},
+                    {"id": "9" * 25, "project": "kwipu-test"},
+                ]
+            },
+        )
+        batch_ok = client.observations_batch([7])
+        self.assertEqual([o["id"] for o in batch_ok["observations"]], [7])
+
+        # Bold User Prompt heading, multiline prompt PR table/heading, & >20-digit IDs ignored
+        parsed = cm.parse_structural_timeline_ids(
+            "**User Prompt #12**\n"
+            "| PR | Status |\n|---|---|\n| #79 | Ready |\n"
+            "## Related PRs\n- #88\n"
+            "### Observations\n"
+            "| #123456789012345678901 | too long |\n"
+            "| #42 | valid |\n"
+        )
+        self.assertEqual(parsed, [42])
+
+        # Non-ASCII and whitespace tokens rejected cleanly as invalid_token (0 HTTP calls)
+        self.state.requests.clear()
+        for bad_tok in ("tok-é", "tok space", "tok\r\nbad"):
+            tok_client = cm.ClaudeMemClient(
+                cm.ClaudeMemConfig(
+                    enabled=True,
+                    worker_url=self.worker_url,
+                    project="kwipu-test",
+                    token=bad_tok,
+                )
+            )
+            tok_res = tok_client.search("valid query")
+            self.assertFalse(tok_res["ok"])
+            self.assertEqual(tok_res["error"], "invalid_token")
+        self.assertEqual(self.state.requests, [])
+
+        # Non-empty URL path rejected on worker_url
+        self.assertEqual(cm.validate_worker_url("http://127.0.0.1:37777/api")[1], "invalid_worker_url")
+        self.assertEqual(cm.validate_worker_url("http://127.0.0.1:37777/")[0], "http://127.0.0.1:37777")
+
+        # timeline() and recall_vault_context() enforce <=20-digit positive-int IDs on JSON rows
+        self.state.routes["/api/timeline"] = lambda _p, _r: (
+            200,
+            {
+                "isError": False,
+                "observations": [
+                    {"id": True, "project": "kwipu-test"},
+                    {"id": 0, "project": "kwipu-test"},
+                    {"id": 10**25, "project": "kwipu-test"},
+                    {"id": 55, "project": "kwipu-test"},
+                ],
+            },
+        )
+        tl_bounded = client.timeline(query="bounded check")
+        self.assertEqual(tl_bounded["observation_ids"], [55])
+
+        self.state.requests.clear()
+        self.state.routes["/api/context/semantic"] = lambda _p, _r: (
+            200,
+            {
+                "context": "ctx",
+                "count": 1,
+                "observations": [{"id": 10**25, "project": "kwipu-test"}],
+            },
+        )
+        rec_bounded = cm.recall_vault_context(
+            "12345678901234567890",
+            config=cm.ClaudeMemConfig(enabled=True, worker_url=self.worker_url, project="kwipu-test"),
+            include_timeline=True,
+        )
+        self.assertTrue(rec_bounded["ok"])
+        self.assertEqual([r["path"].split("?", 1)[0] for r in self.state.requests], ["/api/context/semantic"])
 
 
 if __name__ == "__main__":
