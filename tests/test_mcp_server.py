@@ -88,6 +88,52 @@ class McpToolTests(unittest.TestCase):
 
         get_rag.assert_not_called()
 
+    def test_memory_tool_uses_server_project_and_returns_only_recall_fields(self):
+        env = {"KWIPU_CLAUDE_MEM_ENABLED": "1", "KWIPU_CLAUDE_MEM_PROJECT": "kwipu-vault"}
+        with (
+            mock.patch.dict("os.environ", env, clear=True),
+            mock.patch.object(server, "_get_rag") as get_rag,
+            mock.patch.object(
+                server,
+                "recall_vault_context",
+                return_value={
+                    "ok": True,
+                    "offline": False,
+                    "context": "- #12 Prior decision",
+                    "count": 1,
+                    "timeline_ids": [12],
+                    "observations": [{"id": 12, "project": "kwipu-vault"}],
+                },
+            ) as recall,
+        ):
+            result = server.recall_project_memory(" What did we decide? ", include_timeline=True)
+
+        get_rag.assert_not_called()
+        self.assertEqual(recall.call_args.args, ("What did we decide?",))
+        self.assertTrue(recall.call_args.kwargs["include_timeline"])
+        self.assertEqual(recall.call_args.kwargs["config"].project, "kwipu-vault")
+        self.assertEqual(
+            result,
+            {
+                "ok": True,
+                "offline": False,
+                "context": "- #12 Prior decision",
+                "count": 1,
+                "timeline_ids": [12],
+            },
+        )
+
+    def test_memory_tool_requires_configured_project_before_network_calls(self):
+        with (
+            mock.patch.dict("os.environ", {"KWIPU_CLAUDE_MEM_ENABLED": "1"}, clear=True),
+            mock.patch("kwipu_claude_mem.ClaudeMemClient._request_json") as request_json,
+        ):
+            result = server.recall_project_memory("What did we decide?")
+
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["error"], "project_required")
+        request_json.assert_not_called()
+
     def test_lazy_rag_keeps_backward_compatible_build_default(self):
         previous = server._rag_instance
         server._rag_instance = None

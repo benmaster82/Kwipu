@@ -26,6 +26,7 @@ Kwipu 可将文档文件夹转换为属性图 RAG 索引，你可以通过交互
 | 在浏览器中探索图并提问 | [快速开始：Web-UI](#快速开始web-ui) |
 | 使用自己的笔记或 Obsidian vault | [使用自己的文档文件夹](#使用自己的文档文件夹) |
 | 通过 MCP 连接 AI 客户端 | [MCP-服务器](#mcp-服务器) |
+| 在 Claude Code 中回顾项目决策 | [Claude-Mem 项目记忆](#在-claude-code-中查询-claude-mem-项目记忆) |
 | 配置或部署系统 | [配置参考](#配置参考) |
 | 运行测试或贡献代码 | [开发者设置](#开发者设置) |
 
@@ -533,6 +534,30 @@ MCP server 在 fast 检索模式下运行，且不会启动 watcher。它提供�
 - `query_graph_detailed(question)`——返回带有引用的 `{"answer": "...", "citations": [...]}`，引用按 node ID 去重。
 
 选择 `gpt-oss:20b-cloud` 时，需考虑前述云端隐私影响。需要仅在本地执行时，请使用已安装的本地模型。
+
+### 在 Claude Code 中查询 Claude-Mem 项目记忆
+
+将 Claude Code 连接到 Kwipu 后，可以用 `query_graph` 或 `query_graph_detailed` 查询 vault 文档，也可以用 `recall_project_memory` 回顾代理在以往会话中做出的决策和完成的工作。两种调用都通过同一个 Kwipu MCP 服务器。记忆工具从单独运行的 Claude-Mem worker 中读取数据，并从指定项目的观察记录生成上下文。Kwipu 的交互式终端和 3D Web 界面用于查询 vault 图谱。
+
+1. 启动保存了项目记忆的 Claude-Mem worker。Kwipu 默认连接 `http://127.0.0.1:37777`。如果 worker 监听在其他地址，请设置 `KWIPU_CLAUDE_MEM_URL`。[Claude-Mem worker 指南](https://docs.claude-mem.ai/architecture/worker-service)
+2. 将下列项加入现有 Kwipu MCP 服务器配置的 `env` 对象。在 Claude Code 的项目级配置中，该对象位于 `.mcp.json` 的 `mcpServers.kwipu.env`。项目名须与 Claude-Mem 保存会话时使用的名称完全一致。[Claude Code MCP 配置](https://code.claude.com/docs/en/mcp#project-scope)
+
+```json
+{
+  "KWIPU_CLAUDE_MEM_ENABLED": "1",
+  "KWIPU_CLAUDE_MEM_PROJECT": "your-project-in-claude-mem"
+}
+```
+
+重启客户端，让 Kwipu 注册该工具。如果工具未显示，请检查 MCP 服务器启动时是否启用了项目记忆。结果为空时，请检查指定项目下是否有匹配的观察记录。
+
+你可以直接在 Claude Code 中用自然语言提问。
+
+- 「用 Kwipu 的项目记忆查一下，我们当时为什么改了缓存？」
+- 「找出之前的缓存决策，并显示前后的时间线。」Claude Code 可为此传入 `include_timeline: true`。
+- 「先从项目记忆里找出我们做到哪一步了，再核对 vault 里现在的文档。」这可以同时使用记忆和图谱工具。
+
+`recall_project_memory(question, include_timeline=False)` 返回来自已验证观察记录的上下文，并在请求时间线时返回已验证的记录 ID。该调用为只读操作，可独立于 Kwipu 图索引和语言模型运行。Claude Code 将检索到的文本作为工具结果接收，其模型提供商可能在对话中处理这些文本。
 
 ## Bridge API 和来源展开
 

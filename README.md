@@ -108,6 +108,7 @@ An Ollama-only installation does not need the optional Pithos package.
 | Use a GGUF chat model I already run in Pithos | [Pithos setup](#pithos-as-an-alternative-llm-provider) |
 | Use my own notes or Obsidian vault | [Use your own document folder](#use-your-own-document-folder) |
 | Connect an AI client over MCP | [MCP server](#mcp-server) |
+| Recall earlier project decisions in Claude Code | [Claude-Mem project memory](#claude-mem-project-memory-in-claude-code) |
 | Configure or deploy the system | [Configuration reference](#configuration-reference) |
 | Run tests or contribute code | [Developer setup](#developer-setup) |
 
@@ -619,6 +620,30 @@ The MCP server runs in fast retrieval mode and starts no watcher. It exposes:
 - `query_graph_detailed(question)` — returns `{"answer": "...", "citations": [...]}` with citations deduplicated by node ID.
 
 Selecting `gpt-oss:20b-cloud` carries the cloud privacy implications described above. Use installed local models when local-only execution is required.
+
+### Claude-Mem project memory in Claude Code
+
+From a Claude Code chat connected to Kwipu, use `query_graph` or `query_graph_detailed` to ask about vault documents and `recall_project_memory` to look up decisions and work from earlier agent sessions. Both calls go through the same Kwipu MCP server. The memory tool reads from a separate Claude-Mem worker and builds context from observations in one configured project. Kwipu's interactive terminal and 3D web interface query the vault graph.
+
+1. Start a Claude-Mem worker with memories for your project. Kwipu uses `http://127.0.0.1:37777` by default. Set `KWIPU_CLAUDE_MEM_URL` if the worker listens at a different address. [Claude-Mem worker guide](https://docs.claude-mem.ai/architecture/worker-service)
+2. Add the following entries to the `env` object of your existing Kwipu MCP server definition. For a project-scoped Claude Code configuration, this is `mcpServers.kwipu.env` in `.mcp.json`. Use the exact project name under which Claude-Mem stores your sessions. [Claude Code MCP configuration](https://code.claude.com/docs/en/mcp#project-scope)
+
+```json
+{
+  "KWIPU_CLAUDE_MEM_ENABLED": "1",
+  "KWIPU_CLAUDE_MEM_PROJECT": "your-project-in-claude-mem"
+}
+```
+
+Restart the client so Kwipu registers the tool. If the Kwipu server is connected but the memory tool is missing, check that the server starts with the opt-in flag. If the result is empty, check for matching observations under the configured project name.
+
+Ask in natural language from Claude Code.
+
+- “Use Kwipu's project memory to recall why we changed the cache.”
+- “Find the earlier cache decision and show the surrounding timeline.” This asks Claude Code to use `include_timeline: true`.
+- “Find where we left off in project memory, then check what the vault documentation says now.” This can use both memory and graph tools.
+
+`recall_project_memory(question, include_timeline=False)` returns context from verified observations and, when requested, verified timeline IDs. The call is read-only and works independently of the Kwipu graph index and language model. Claude Code receives the retrieved text as a tool result, which its model provider may process as part of the conversation.
 
 ## Bridge API and source expansion
 
