@@ -106,6 +106,12 @@ def _truthy_env(value: str | None) -> bool:
     return value is not None and value.strip().lower() in {"1", "true", "yes", "on"}
 
 
+def claude_mem_enabled(*, env: Mapping[str, str] | None = None) -> bool:
+    """Return whether the process has opted in to Claude-Mem reads."""
+    source = os.environ if env is None else env
+    return _truthy_env(source.get("KWIPU_CLAUDE_MEM_ENABLED") or source.get("CLAUDE_MEM_ENABLED"))
+
+
 def derive_project_id(knowledge_dir: str | Path) -> str:
     """Derive a deterministic ``<basename>-<sha256_8>`` project identifier."""
     resolved = Path(knowledge_dir).expanduser().resolve(strict=False)
@@ -210,9 +216,7 @@ def resolve_kwipu_claude_mem_config(
     or if an enabled worker URL violates loopback/TLS policy.
     """
     source = os.environ if env is None else env
-    enabled = _truthy_env(
-        source.get("KWIPU_CLAUDE_MEM_ENABLED") or source.get("CLAUDE_MEM_ENABLED")
-    )
+    enabled = claude_mem_enabled(env=source)
     allow_remote = _truthy_env(
         source.get("KWIPU_CLAUDE_MEM_ALLOW_REMOTE") or source.get("CLAUDE_MEM_ALLOW_REMOTE")
     )
@@ -1208,6 +1212,7 @@ __all__ = [
     "USER_AGENT",
     "ClaudeMemClient",
     "ClaudeMemConfig",
+    "claude_mem_enabled",
     "derive_project_id",
     "filter_project_rows",
     "is_loopback_host",

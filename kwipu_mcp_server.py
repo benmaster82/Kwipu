@@ -3,7 +3,8 @@ Kwipu MCP Server - Expose your knowledge graph to AI agents.
 
 This server implements the Model Context Protocol (MCP) so compatible clients
 can query an Obsidian vault or another knowledge base through ``query_graph``
-or ``query_graph_detailed``.
+or ``query_graph_detailed``. ``recall_project_memory`` is available when
+Claude-Mem reads are enabled in the MCP server environment.
 
 Kwipu sends document chunks, retrieved context, and questions to the configured
 LLM endpoint (Ollama by default, or Pithos via KWIPU_LLM_PROVIDER).
@@ -29,6 +30,12 @@ import os
 import sys
 import threading
 from typing import Any
+
+from kwipu_claude_mem import (
+    claude_mem_enabled,
+    recall_vault_context,
+    resolve_kwipu_claude_mem_config,
+)
 
 # Ensure UTF-8 on Windows
 os.environ["PYTHONUTF8"] = "1"
@@ -143,6 +150,31 @@ def query_graph_detailed(question: str) -> dict[str, Any]:
     question = validate_question(question)
     response = _get_rag().ask(question)
     return detailed_query_result(response)
+
+
+def recall_project_memory(question: str, include_timeline: bool = False) -> dict[str, Any]:
+    """Find previous agent decisions and work in the configured Claude-Mem project.
+
+    Returns a read-only result with context from verified project observations.
+
+    Args:
+        question: What you want to recall about earlier sessions.
+        include_timeline: Expand the search with observations around the closest match.
+    """
+    question = validate_question(question)
+    config = resolve_kwipu_claude_mem_config()
+    result = recall_vault_context(question, config=config, include_timeline=include_timeline)
+    return {
+        field: result[field]
+        for field in ("ok", "offline", "context", "count", "timeline_ids", "disabled", "error")
+        if field in result
+    }
+
+
+if claude_mem_enabled():
+    from mcp.types import ToolAnnotations
+
+    mcp.add_tool(recall_project_memory, annotations=ToolAnnotations(readOnlyHint=True))
 
 
 # ==========================================

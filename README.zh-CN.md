@@ -534,6 +534,21 @@ MCP server 在 fast 检索模式下运行，且不会启动 watcher。它提供�
 
 选择 `gpt-oss:20b-cloud` 时，需考虑前述云端隐私影响。需要仅在本地执行时，请使用已安装的本地模型。
 
+### 可选的 Claude-Mem 项目记忆
+
+在 `http://127.0.0.1:37777` 启动 Claude-Mem worker 后，将下列项加入 Kwipu MCP 配置的 `env` 对象，然后重启 MCP 客户端。
+
+```json
+{
+  "KWIPU_CLAUDE_MEM_ENABLED": "1",
+  "KWIPU_CLAUDE_MEM_PROJECT": "your-project-in-claude-mem"
+}
+```
+
+项目名须与 Claude-Mem 保存会话时使用的名称完全一致。如果 worker 监听在其他地址，请设置 `KWIPU_CLAUDE_MEM_URL`。
+
+MCP 客户端随后可调用 `recall_project_memory(question, include_timeline=False)`，从该项目的观察记录中读取相关上下文。将 `include_timeline` 设为 `true` 可查阅与最相关记录时间相近的观察记录。该工具将匹配的上下文返回给 MCP 客户端，可独立于 Kwipu 图索引和语言模型运行。
+
 ## Bridge API 和来源展开
 
 bridge 的主要端点为：

@@ -620,6 +620,21 @@ The MCP server runs in fast retrieval mode and starts no watcher. It exposes:
 
 Selecting `gpt-oss:20b-cloud` carries the cloud privacy implications described above. Use installed local models when local-only execution is required.
 
+### Optional Claude-Mem project memory
+
+With a Claude-Mem worker running at `http://127.0.0.1:37777`, add these entries to the Kwipu MCP configuration's `env` object and restart the MCP client.
+
+```json
+{
+  "KWIPU_CLAUDE_MEM_ENABLED": "1",
+  "KWIPU_CLAUDE_MEM_PROJECT": "your-project-in-claude-mem"
+}
+```
+
+Use the exact project name under which Claude-Mem stores your sessions. Set `KWIPU_CLAUDE_MEM_URL` if the worker listens at a different address.
+
+The MCP client can then call `recall_project_memory(question, include_timeline=False)` to read context from that project's observations. Set `include_timeline` to `true` to retrieve observations around the closest match. The tool returns the matching context to the MCP client and works independently of the Kwipu graph index and language model.
+
 ## Bridge API and source expansion
 
 The main bridge endpoints are:
