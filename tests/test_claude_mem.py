@@ -164,7 +164,35 @@ class ClaudeMemReadOnlyBridgeTests(unittest.TestCase):
         )
         self.state.routes["/api/context/semantic"] = lambda _p, _r: (
             200,
-            {"context": "Prior Kwipu decision context", "count": 2},
+            {
+                "context": (
+                    "## Relevant Past Work (semantic match)\n\n"
+                    "- #10 Prior Kwipu decision — Auth lock (2026-12-28)\n"
+                    "- #11 Foreign project note (2026-12-28)\n"
+                ),
+                "count": 2,
+            },
+        )
+        self.state.routes["/api/observations/batch"] = lambda _p, _r: (
+            200,
+            {
+                "observations": [
+                    {
+                        "id": 10,
+                        "project": "kwipu-test",
+                        "title": "Prior Kwipu decision",
+                        "narrative": "Use deterministic BM25 cache lock.",
+                        "created_at": "2026-12-28T10:00:00Z",
+                    },
+                    {
+                        "id": 11,
+                        "project": "other-proj",
+                        "title": "Foreign project note",
+                        "narrative": "SECRET OTHER PROJECT DATA",
+                        "created_at": "2026-12-28T10:00:00Z",
+                    },
+                ]
+            },
         )
 
         client = self._client()
@@ -180,19 +208,49 @@ class ClaudeMemReadOnlyBridgeTests(unittest.TestCase):
         self.assertEqual(self.state.requests[-1]["path"].split("?", 1)[0], "/api/search")
         self.assertEqual(len(short_res["observations"]), 1)
         self.assertEqual(short_res["totalResults"], 2)
+        self.assertIn("keep", short_res["context"])
+        self.assertNotIn("drop", short_res["context"])
 
-        # 20-char query hits /api/context/semantic and preserves {context, count}
+        # 20-char query hits /api/context/semantic with format=index, hydrates & verifies via batch,
+        # and builds context strictly from project-verified observations.
+        self.state.requests.clear()
         long_res = client.semantic_context("12345678901234567890")
         self.assertTrue(long_res["ok"])
-        self.assertEqual(long_res["context"], "Prior Kwipu decision context")
-        self.assertEqual(long_res["count"], 2)
-        sem_req = self.state.requests[-1]
+        self.assertEqual([o["id"] for o in long_res["observations"]], [10])
+        self.assertEqual(long_res["count"], 1)
+        self.assertIn("Prior Kwipu decision", long_res["context"])
+        self.assertIn("BM25 cache lock", long_res["context"])
+        self.assertNotIn("Foreign project note", long_res["context"])
+        self.assertNotIn("SECRET OTHER PROJECT DATA", long_res["context"])
+        sem_req = self.state.requests[0]
         self.assertEqual(sem_req["path"], "/api/context/semantic")
         self.assertEqual(sem_req["headers"].get("x-claude-mem-token"), "tok-secret-123")
         self.assertEqual(sem_req["headers"].get("authorization"), "Bearer tok-secret-123")
         sem_body = json.loads(sem_req["body"])
         self.assertEqual(sem_body["q"], "12345678901234567890")
         self.assertEqual(sem_body["project"], "kwipu-test")
+        self.assertEqual(sem_body["format"], "index")
+        self.assertEqual(self.state.requests[1]["path"], "/api/observations/batch")
+
+        # Mixed inline observations + raw rendered context: rendered context MUST NOT leak foreign row
+        self.state.routes["/api/context/semantic"] = lambda _p, _r: (
+            200,
+            {
+                "context": "Obs 10 safe + Obs 99 FOREIGN LEAK",
+                "count": 2,
+                "observations": [
+                    {"id": 10, "project": "kwipu-test", "title": "Safe obs", "text": "Only this"},
+                    {"id": 99, "project": "other-proj", "title": "Foreign obs", "text": "FOREIGN LEAK"},
+                ],
+            },
+        )
+        mixed_res = client.semantic_context("12345678901234567890")
+        self.assertTrue(mixed_res["ok"])
+        self.assertEqual([o["id"] for o in mixed_res["observations"]], [10])
+        self.assertEqual(mixed_res["count"], 1)
+        self.assertIn("Safe obs", mixed_res["context"])
+        self.assertNotIn("FOREIGN LEAK", mixed_res["context"])
+        self.assertNotIn("Foreign obs", mixed_res["context"])
 
         # Cross-project semantic response is dropped cleanly
         self.state.routes["/api/context/semantic"] = lambda _p, _r: (
@@ -218,6 +276,21 @@ class ClaudeMemReadOnlyBridgeTests(unittest.TestCase):
         self.assertTrue(wrong_proj_res["ok"])
         self.assertEqual(wrong_proj_res["context"], "")
         self.assertEqual(wrong_proj_res["count"], 0)
+
+        # Unverified raw context with no project metadata & no matching search rows MUST NOT leak
+        self.state.routes["/api/context/semantic"] = lambda _p, _r: (
+            200,
+            {"context": "Unverified foreign prose without IDs or project", "count": 1},
+        )
+        self.state.routes["/api/search"] = lambda _p, _r: (
+            200,
+            {"observations": [{"id": 99, "project": "other-proj", "text": "foreign"}]},
+        )
+        unverified_res = client.semantic_context("12345678901234567890")
+        self.assertTrue(unverified_res["ok"])
+        self.assertEqual(unverified_res["observations"], [])
+        self.assertEqual(unverified_res["context"], "")
+        self.assertEqual(unverified_res["count"], 0)
 
         # Fallback when /api/context/semantic errors
         self.state.routes["/api/context/semantic"] = lambda _p, _r: (503, {"error": "down"})
@@ -477,6 +550,130 @@ class ClaudeMemReadOnlyBridgeTests(unittest.TestCase):
         self.assertEqual([o["id"] for o in recalled["observations"]], [12])
         self.assertEqual(recalled["observations"][0]["text"], "full note")
         self.assertEqual(recalled["timeline_ids"], [12])
+        self.assertIn("full note", recalled["context"])
+        self.assertNotIn("must be filtered", recalled["context"])
+
+    def test_semantic_long_query_reaches_timeline_and_batch_with_verified_context(self) -> None:
+        """@benmaster82 review: >=20-char semantic query reaches timeline + batch and verifies context."""
+        # 1. Real claude-mem v18.0.1 {context, count} index response (ignores inline PR #999 and User Prompt #77)
+        self.state.routes["/api/context/semantic"] = lambda _p, _r: (
+            200,
+            {
+                "context": (
+                    "## Relevant Past Work (semantic match)\n\n"
+                    "### User Prompt #77\n"
+                    "- #888 Ignored inside user prompt\n"
+                    "### Observations\n"
+                    "- #21 BM25 corpus refresh (see PR #999) — Cache consistency (2026-12-28)\n"
+                    "- #22 Foreign vault item — Should be dropped (2026-12-28)\n\n"
+                    "For relevant hits, inspect timeline around the matching IDs."
+                ),
+                "count": 2,
+            },
+        )
+        self.state.routes["/api/timeline"] = lambda _p, _r: (
+            200,
+            {
+                "isError": False,
+                "content": [
+                    {
+                        "type": "text",
+                        "text": (
+                            "| ID | Time | T | Title | Tokens |\n"
+                            "|----|------|---|-------|--------|\n"
+                            "| #21 | 10:00 | 🟣 | BM25 corpus refresh | ~40 |\n"
+                            "| #23 | 10:05 | 🔵 | Finite citation scores | ~35 |\n"
+                            "| #22 | 10:06 | 🔴 | Foreign vault item | ~20 |\n"
+                        ),
+                    }
+                ],
+            },
+        )
+        self.state.routes["/api/observations/batch"] = lambda _p, _r: (
+            200,
+            [
+                {
+                    "id": 21,
+                    "project": "kwipu-vault",
+                    "title": "BM25 corpus refresh",
+                    "narrative": "Keep BM25 corpus statistics consistent across queries.",
+                    "created_at": "2026-12-28T10:00:00Z",
+                },
+                {
+                    "id": 22,
+                    "project": "other-vault",
+                    "title": "Foreign vault item",
+                    "narrative": "CONFIDENTIAL OTHER VAULT NOTE",
+                    "created_at": "2026-12-28T10:06:00Z",
+                },
+                {
+                    "id": 23,
+                    "project": "kwipu-vault",
+                    "title": "Finite citation scores",
+                    "narrative": "Filter non-finite citation scores before ranking.",
+                    "created_at": "2026-12-28T10:05:00Z",
+                },
+            ],
+        )
+
+        cfg = cm.ClaudeMemConfig(
+            enabled=True,
+            worker_url=self.worker_url,
+            project="kwipu-vault",
+        )
+        recalled = cm.recall_vault_context(
+            "how does kwipu keep bm25 corpus statistics consistent",
+            config=cfg,
+            limit=5,
+            include_timeline=True,
+        )
+        self.assertTrue(recalled["ok"])
+        paths = [r["path"].split("?", 1)[0] for r in self.state.requests]
+        self.assertEqual(paths, ["/api/context/semantic", "/api/timeline", "/api/observations/batch"])
+        self.assertIn("anchor=21", self.state.requests[1]["path"])
+        batch_body = json.loads(self.state.requests[2]["body"])
+        self.assertEqual(batch_body["ids"], [21, 22, 23])
+        self.assertNotIn(77, batch_body["ids"])
+        self.assertNotIn(888, batch_body["ids"])
+        self.assertNotIn(999, batch_body["ids"])
+        self.assertIs(batch_body["countAccess"], False)
+        self.assertEqual([o["id"] for o in recalled["observations"]], [21, 23])
+        self.assertEqual(recalled["count"], 2)
+        self.assertIn("BM25 corpus refresh", recalled["context"])
+        self.assertIn("Finite citation scores", recalled["context"])
+        self.assertNotIn("Foreign vault item", recalled["context"])
+        self.assertNotIn("CONFIDENTIAL OTHER VAULT NOTE", recalled["context"])
+
+        # 2. Default {context, count} narrative without IDs still reaches timeline + batch via search fallback
+        self.state.requests.clear()
+        self.state.routes["/api/context/semantic"] = lambda _p, _r: (
+            200,
+            {"context": "Unverified narrative with CONFIDENTIAL OTHER VAULT NOTE", "count": 2},
+        )
+        self.state.routes["/api/search"] = lambda _p, _r: (
+            200,
+            {
+                "observations": [
+                    {"id": 21, "project": "kwipu-vault", "title": "BM25 corpus refresh"},
+                    {"id": 22, "project": "other-vault", "title": "Foreign vault item"},
+                ]
+            },
+        )
+        recalled_narrative = cm.recall_vault_context(
+            "how does kwipu keep bm25 corpus statistics consistent",
+            config=cfg,
+            limit=5,
+            include_timeline=True,
+        )
+        self.assertTrue(recalled_narrative["ok"])
+        paths_narr = [r["path"].split("?", 1)[0] for r in self.state.requests]
+        self.assertEqual(
+            paths_narr,
+            ["/api/context/semantic", "/api/search", "/api/timeline", "/api/observations/batch"],
+        )
+        self.assertEqual([o["id"] for o in recalled_narrative["observations"]], [21, 23])
+        self.assertIn("BM25 corpus refresh", recalled_narrative["context"])
+        self.assertNotIn("CONFIDENTIAL OTHER VAULT NOTE", recalled_narrative["context"])
 
     def test_r2_security_refusal_health_repr_and_framing_guards(self) -> None:
         client = self._client()

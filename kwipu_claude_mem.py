@@ -38,6 +38,7 @@ _PROJECT_SLUG_RE = re.compile(r"[^a-z0-9]+")
 _STRUCTURAL_OBS_ID_RE = re.compile(
     r"(?m)^(?:\|\s*#(?P<table>\d{1,20})\s*\||(?:Observation|ID)\s+#(?P<label>\d{1,20})\b)"
 )
+_SEMANTIC_INDEX_LINE_RE = re.compile(r"^\s*(?:[-*•]|\d+\.)\s*(?:\*\*|\[)?#(\d{1,20})\b")
 _USER_PROMPT_HEADING_RE = re.compile(
     r"(?i)^\s*(?:(?:#+\s+|💬\s*|\*\*\s*){0,3})User\s+Prompt\s+#\d+\b"
 )
@@ -263,7 +264,7 @@ def _bounded_obs_id(raw: Any) -> int | None:
 
 
 def _bounded_parse_int(raw: str) -> int:
-    digits = raw[1:] if raw.startswith("-") else raw
+    digits = raw.removeprefix("-")
     if len(digits) > MAX_JSON_INT_DIGITS:
         raise ValueError("json_integer_too_large")
     return int(raw)
@@ -331,6 +332,97 @@ def _is_worker_timeline_table_header(stripped_line: str) -> int | None:
     if header_idx is not None and any(c.lower() in _WORKER_TABLE_META_COLS for c in cells):
         return header_idx
     return None
+
+
+def render_verified_context(
+    observations: Sequence[Mapping[str, Any]],
+    expected_project: str,
+) -> str:
+    """Build context strictly from observations whose ``project`` matches ``expected_project``."""
+    verified = filter_project_rows(observations, expected_project)
+    if not verified:
+        return ""
+    lines: list[str] = []
+    for obs in verified:
+        obs_id = _bounded_obs_id(obs.get("id"))
+        prefix = f"- #{obs_id}" if obs_id is not None else "-"
+        title = str(obs.get("title") or "").strip()
+        subtitle = str(obs.get("subtitle") or "").strip()
+        body = str(obs.get("narrative") or obs.get("text") or "").strip()
+        created = str(obs.get("created_at") or obs.get("date") or "").strip()[:10]
+        header_parts: list[str] = [prefix]
+        if title:
+            header_parts.append(title)
+        if subtitle and subtitle != title:
+            header_parts.append(f"— {subtitle}")
+        if created:
+            header_parts.append(f"({created})")
+        header = " ".join(header_parts)
+        if body and body != title:
+            lines.append(f"{header}\n  {body}" if title else f"{header}: {body}")
+        else:
+            lines.append(header)
+    return "\n".join(lines)
+
+
+def parse_structural_semantic_ids(content: str) -> list[int]:
+    """Extract leading observation IDs from semantic index lines or structural tables.
+
+    Ignores ``User Prompt #<n>`` multiline blocks and inline prose ``#123`` mentions.
+    """
+    if not content:
+        return []
+    ids: list[int] = []
+    seen: set[int] = set()
+    in_user_prompt = False
+    for line in content.splitlines():
+        stripped = line.strip()
+        if not stripped:
+            continue
+        if _USER_PROMPT_HEADING_RE.match(line):
+            in_user_prompt = True
+            continue
+        if in_user_prompt:
+            if _is_worker_timeline_table_header(stripped) is not None or _WORKER_OBS_SECTION_RE.match(line):
+                in_user_prompt = False
+            else:
+                continue
+        sem_match = _SEMANTIC_INDEX_LINE_RE.match(line)
+        if sem_match is not None:
+            obs_id = _bounded_obs_id(sem_match.group(1))
+            if obs_id is not None and obs_id not in seen:
+                seen.add(obs_id)
+                ids.append(obs_id)
+            continue
+        if stripped.startswith("|") and not _TABLE_SEP_RE.match(stripped):
+            cells = [c.strip() for c in stripped.strip("|").split("|")]
+            if cells:
+                cell_match = _TABLE_CELL_ID_RE.match(cells[0])
+                if cell_match is not None:
+                    obs_id = _bounded_obs_id(cell_match.group(1))
+                    if obs_id is not None and obs_id not in seen:
+                        seen.add(obs_id)
+                        ids.append(obs_id)
+            continue
+        for match in _STRUCTURAL_OBS_ID_RE.finditer(line):
+            raw = match.group("table") or match.group("label")
+            obs_id = _bounded_obs_id(raw)
+            if obs_id is not None and obs_id not in seen:
+                seen.add(obs_id)
+                ids.append(obs_id)
+    return ids
+
+
+def _extract_verified_ids(rows: Sequence[Mapping[str, Any]]) -> list[int]:
+    ids: list[int] = []
+    seen: set[int] = set()
+    for row in rows:
+        raw_id = row.get("id")
+        obs_id = _bounded_obs_id(raw_id) if isinstance(raw_id, int) and not isinstance(raw_id, bool) else None
+        if obs_id is not None and obs_id not in seen:
+            seen.add(obs_id)
+            ids.append(obs_id)
+    return ids
 
 
 def parse_structural_timeline_ids(content: str) -> list[int]:
@@ -638,14 +730,15 @@ class ClaudeMemClient:
             "totalResults": len(obs) + len(sessions) + len(prompts),
         }
 
-    def semantic_context(
+    def _semantic_context_stage(
         self,
         query: str,
         *,
         limit: int = 10,
         project: str | None = None,
+        hydrate_batch: bool = True,
     ) -> dict[str, Any]:
-        """Call ``POST /api/context/semantic`` when ``len(trimmed) >= 20``, else search fallback."""
+        """Execute semantic recall stage, enforcing strict project verification on context."""
         if not self.config.enabled:
             return {
                 "ok": False,
@@ -654,6 +747,7 @@ class ClaudeMemClient:
                 "context": "",
                 "count": 0,
                 "observations": [],
+                "observation_ids": [],
             }
         eff_project, proj_err = self._effective_project(project)
         if proj_err is not None or eff_project is None:
@@ -664,9 +758,11 @@ class ClaudeMemClient:
                 "context": "",
                 "count": 0,
                 "observations": [],
+                "observation_ids": [],
             }
 
         trimmed = (query or "").strip()
+        bounded_limit = max(1, min(int(limit), 100))
         if not trimmed:
             return {
                 "ok": True,
@@ -674,15 +770,18 @@ class ClaudeMemClient:
                 "context": "",
                 "count": 0,
                 "observations": [],
+                "observation_ids": [],
             }
 
         if len(trimmed) < SEMANTIC_MIN_QUERY_LEN:
-            fallback = self.search(trimmed, limit=limit, project=eff_project)
+            fallback = self.search(trimmed, limit=bounded_limit, project=eff_project)
+            fb_obs = list(fallback.get("observations") or [])
             return {
                 **fallback,
                 "fallback": "search",
-                "context": "",
-                "count": fallback.get("totalResults", 0),
+                "context": render_verified_context(fb_obs, eff_project),
+                "count": len(fb_obs),
+                "observation_ids": _extract_verified_ids(fb_obs),
             }
 
         res = self._request_json(
@@ -691,7 +790,8 @@ class ClaudeMemClient:
             body={
                 "q": trimmed,
                 "project": eff_project,
-                "limit": max(1, min(int(limit), 100)),
+                "limit": bounded_limit,
+                "format": "index",
             },
             include_auth=True,
         )
@@ -702,21 +802,26 @@ class ClaudeMemClient:
                     "context": "",
                     "count": 0,
                     "observations": [],
+                    "observation_ids": [],
                 }
-            fallback = self.search(trimmed, limit=limit, project=eff_project)
+            fallback = self.search(trimmed, limit=bounded_limit, project=eff_project)
+            fb_obs = list(fallback.get("observations") or [])
             return {
                 **fallback,
                 "fallback": "search",
-                "context": "",
-                "count": fallback.get("totalResults", 0),
+                "context": render_verified_context(fb_obs, eff_project),
+                "count": len(fb_obs),
+                "observation_ids": _extract_verified_ids(fb_obs),
             }
         if not isinstance(res.get("data"), dict) or _is_payload_refusal(res["data"]):
-            fallback = self.search(trimmed, limit=limit, project=eff_project)
+            fallback = self.search(trimmed, limit=bounded_limit, project=eff_project)
+            fb_obs = list(fallback.get("observations") or [])
             return {
                 **fallback,
                 "fallback": "search",
-                "context": "",
-                "count": fallback.get("totalResults", 0),
+                "context": render_verified_context(fb_obs, eff_project),
+                "count": len(fb_obs),
+                "observation_ids": _extract_verified_ids(fb_obs),
             }
 
         data = res["data"]
@@ -730,24 +835,110 @@ class ClaudeMemClient:
                 "context": "",
                 "count": 0,
                 "observations": [],
+                "observation_ids": [],
             }
 
-        context_text = data.get("context") if isinstance(data.get("context"), str) else ""
+        raw_context = data.get("context") if isinstance(data.get("context"), str) else ""
         raw_count = data.get("count")
-        count = raw_count if isinstance(raw_count, int) and not isinstance(raw_count, bool) else 0
+        reported_count = raw_count if isinstance(raw_count, int) and not isinstance(raw_count, bool) else 0
         obs_raw = data.get("observations") if isinstance(data.get("observations"), list) else []
         obs = filter_project_rows(obs_raw, eff_project)
-        if obs_raw:
-            count = len(obs)
-            if not obs:
-                context_text = ""
+
+        verified_obs_ids = _extract_verified_ids(obs)
+        allowed_id_set = set(verified_obs_ids)
+        rejected_ids: set[int] = set()
+        for row in obs_raw:
+            if not isinstance(row, dict):
+                continue
+            raw_id = row.get("id")
+            row_id = _bounded_obs_id(raw_id) if isinstance(raw_id, int) and not isinstance(raw_id, bool) else None
+            if row_id is not None and row_id not in allowed_id_set:
+                rejected_ids.add(row_id)
+
+        candidate_ids: list[int] = list(verified_obs_ids)
+        seen_candidates = set(candidate_ids)
+
+        hits_raw = data.get("hits") if isinstance(data.get("hits"), list) else []
+        for hit in hits_raw:
+            if not isinstance(hit, dict):
+                continue
+            hit_id = _bounded_obs_id(hit.get("id"))
+            if hit_id is not None and hit_id not in seen_candidates and hit_id not in rejected_ids:
+                seen_candidates.add(hit_id)
+                candidate_ids.append(hit_id)
+
+        for parsed_id in parse_structural_semantic_ids(raw_context):
+            if parsed_id not in seen_candidates and parsed_id not in rejected_ids:
+                seen_candidates.add(parsed_id)
+                candidate_ids.append(parsed_id)
+
+        # If a worker returned default {context, count} prose without index IDs and without
+        # inline observation rows, fall back to lexical search so we still obtain verifiable IDs.
+        if not candidate_ids and not obs_raw and (raw_context.strip() or reported_count > 0):
+            search_fb = self.search(trimmed, limit=bounded_limit, project=eff_project)
+            if search_fb.get("ok"):
+                obs = list(search_fb.get("observations") or [])
+                candidate_ids = _extract_verified_ids(obs)
+                return {
+                    "ok": True,
+                    "offline": False,
+                    "context": render_verified_context(obs, eff_project),
+                    "count": len(obs),
+                    "observations": obs,
+                    "observation_ids": candidate_ids,
+                }
+            if _is_security_refusal(search_fb.get("error")):
+                return {
+                    **search_fb,
+                    "context": "",
+                    "count": 0,
+                    "observations": [],
+                    "observation_ids": [],
+                }
+
+        # Hydrate and project-verify candidate IDs via /api/observations/batch when not
+        # already backed by inline project-verified observation rows.
+        if hydrate_batch and candidate_ids and not obs:
+            batch = self.observations_batch(candidate_ids[:bounded_limit], project=eff_project)
+            if batch.get("ok"):
+                obs = list(batch.get("observations") or [])
+                candidate_ids = _extract_verified_ids(obs)
+            elif _is_security_refusal(batch.get("error")):
+                return {
+                    **batch,
+                    "context": "",
+                    "count": 0,
+                    "observations": [],
+                    "observation_ids": [],
+                }
+            else:
+                obs = []
+                candidate_ids = []
+
+        # Never pass raw worker-rendered context through unverified; always render from verified rows.
+        verified_context = render_verified_context(obs, eff_project)
         return {
             "ok": True,
             "offline": False,
-            "context": context_text,
-            "count": count,
+            "context": verified_context,
+            "count": len(obs),
             "observations": obs,
+            "observation_ids": candidate_ids,
         }
+
+    def semantic_context(
+        self,
+        query: str,
+        *,
+        limit: int = 10,
+        project: str | None = None,
+    ) -> dict[str, Any]:
+        """Call ``POST /api/context/semantic`` when ``len(trimmed) >= 20``, else search fallback.
+
+        The returned ``context`` is always built from observations whose ``project`` has
+        been verified against the configured project (never raw unverified worker prose).
+        """
+        return self._semantic_context_stage(query, limit=limit, project=project, hydrate_batch=True)
 
     def timeline(
         self,
@@ -939,31 +1130,72 @@ def recall_vault_context(
     limit: int = 5,
     include_timeline: bool = False,
 ) -> dict[str, Any]:
-    """Opt-in read-only 3-step progressive disclosure recall for Kwipu knowledge queries."""
+    """Opt-in read-only 3-step progressive disclosure recall for Kwipu knowledge queries.
+
+    For queries with ``len(query.strip()) >= 20`` and ``include_timeline=True``,
+    executes ``POST /api/context/semantic`` -> ``GET /api/timeline`` ->
+    ``POST /api/observations/batch`` and builds ``context`` strictly from
+    project-verified observations.
+    """
     client = ClaudeMemClient(config)
-    sem = client.semantic_context(query, limit=limit)
-    if not sem.get("ok") or not include_timeline:
+    if not include_timeline:
+        return client.semantic_context(query, limit=limit)
+
+    sem = client._semantic_context_stage(query, limit=limit, hydrate_batch=False)
+    if not sem.get("ok"):
         return sem
 
-    observations = list(sem.get("observations") or [])
-    first_raw_id = observations[0].get("id") if observations else None
-    first_id = (
-        _bounded_obs_id(first_raw_id)
-        if isinstance(first_raw_id, int) and not isinstance(first_raw_id, bool)
-        else None
-    )
-    if first_id is not None:
+    eff_project, proj_err = client._effective_project(None)
+    if proj_err is not None or eff_project is None:
+        return sem
+
+    candidate_ids: list[int] = list(sem.get("observation_ids") or [])
+    if not candidate_ids:
+        candidate_ids = _extract_verified_ids(sem.get("observations") or [])
+
+    bounded_limit = max(1, min(int(limit), 100))
+    if candidate_ids:
+        first_id = candidate_ids[0]
         tl = client.timeline(anchor=first_id)
-        ids = tl.get("observation_ids") or []
-        if tl.get("ok") and ids:
-            batch = client.observations_batch(ids[:limit])
-            if batch.get("ok") and batch.get("observations"):
-                return {
-                    **sem,
-                    "observations": batch["observations"],
-                    "timeline_ids": ids,
-                }
-    return sem
+        tl_ids = list(tl.get("observation_ids") or []) if tl.get("ok") else []
+
+        merged_ids: list[int] = []
+        seen_ids: set[int] = set()
+        for raw_id in [*candidate_ids, *tl_ids]:
+            obs_id = _bounded_obs_id(raw_id) if isinstance(raw_id, int) and not isinstance(raw_id, bool) else None
+            if obs_id is not None and obs_id not in seen_ids:
+                seen_ids.add(obs_id)
+                merged_ids.append(obs_id)
+
+        batch = client.observations_batch(merged_ids[:bounded_limit])
+        if batch.get("ok"):
+            verified_obs = list(batch.get("observations") or [])
+            return {
+                **sem,
+                "observations": verified_obs,
+                "observation_ids": _extract_verified_ids(verified_obs),
+                "timeline_ids": tl_ids,
+                "context": render_verified_context(verified_obs, eff_project),
+                "count": len(verified_obs),
+            }
+        if _is_security_refusal(batch.get("error")):
+            return {
+                **batch,
+                "context": "",
+                "count": 0,
+                "observations": [],
+                "observation_ids": [],
+                "timeline_ids": tl_ids,
+            }
+
+    verified_fallback = filter_project_rows(sem.get("observations") or [], eff_project)
+    return {
+        **sem,
+        "observations": verified_fallback,
+        "observation_ids": _extract_verified_ids(verified_fallback),
+        "context": render_verified_context(verified_fallback, eff_project),
+        "count": len(verified_fallback),
+    }
 
 
 __all__ = [
@@ -977,8 +1209,10 @@ __all__ = [
     "derive_project_id",
     "filter_project_rows",
     "is_loopback_host",
+    "parse_structural_semantic_ids",
     "parse_structural_timeline_ids",
     "recall_vault_context",
+    "render_verified_context",
     "resolve_kwipu_claude_mem_config",
     "validate_project",
     "validate_worker_url",
