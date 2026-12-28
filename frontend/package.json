@@ -10,10 +10,10 @@
     "preview": "vite preview"
   },
   "dependencies": {
-    "3d-force-graph": "1.80.1"
+    "3d-force-graph": "1.81.4"
   },
   "devDependencies": {
-    "typescript": "7.0.2",
-    "vite": "8.3.7"
+    "typescript": "7.1.2",
+    "vite": "8.4.4"
   }
 }
